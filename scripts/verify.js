@@ -1735,11 +1735,23 @@ section('You can say something while it is working');
     'a typed line reaches the run before it reaches a new decision'
   );
 
-  // And there has to be somewhere to type it.
+  /*
+   * And there has to be somewhere to type it — without the cursor in it.
+   *
+   * Focusing posts `focus`, which makes the panel the key window, and it is
+   * a non-activating panel, so it holds the keyboard without Grove ever
+   * being the frontmost app. The agent's real keys then land in this box.
+   * The comment in the source said it was not focused; it was.
+   */
   const job = between(panel, "if (m === 'job')", "if (m === 'done')", { min: 200, max: 2000 });
   check(job !== null, 'the working panel is where it is expected to be');
   check(
-    job !== null && /id="ask-input"/.test(job) && /wireAsk\(\)/.test(job),
+    job !== null && /wireAsk\(false, false\)/.test(job),
+    'and the working panel does not take the cursor',
+    'a focused box here holds the keyboard, and the agent types into it'
+  );
+  check(
+    job !== null && /id="ask-input"/.test(job) && /wireAsk\(/.test(job),
     'the working panel has a box you can type into',
     'without one the feature is unreachable, however well it is wired'
   );
@@ -4514,7 +4526,7 @@ section('Stop stops, and Grove does not type into itself');
 {
   const agent = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
 
-  const may = between(agent, 'static func mayAct(_ what: String) -> Bool {', '\n  }\n', { min: 150, max: 900 });
+  const may = between(agent, 'static func mayAct(_ what: String) -> Bool {', '\n  }\n', { min: 150, max: 2400 });
   check(may !== null, 'the guard is where it is expected to be');
   check(
     may !== null && /if !acting \{/.test(may),
@@ -4524,6 +4536,22 @@ section('Stop stops, and Grove does not type into itself');
     may !== null && /front\?\.bundleIdentifier == Bundle\.main\.bundleIdentifier/.test(may),
     'and Grove refuses to type when Grove is the window in front',
     'real keys go wherever the system is pointing, and the notch panel takes focus'
+  );
+  /*
+   * The frontmost app is not the same question as who has the keyboard.
+   * The notch is a non-activating panel: it can be the key window while
+   * Chrome is the app in front, which is exactly what let the agent's keys
+   * into Grove's own ask box while this check waved them through.
+   */
+  check(
+    may !== null && /if NSApp\.keyWindow != nil \{/.test(may),
+    'nor when a Grove window holds the keyboard, whatever is in front',
+    'a non-activating panel takes the keys without taking the front'
+  );
+  check(
+    /static var releaseKeyboard: \(\(\) -> Void\)\?/.test(agent) && /releaseKeyboard\?\(\)/.test(agent),
+    'and it hands the keyboard back before taking the screen',
+    'activating Chrome does not make a non-activating panel let go'
   );
 
   // Every primitive that reaches the real mouse or keyboard asks first.
@@ -5024,6 +5052,136 @@ section('Two ways "play Krillion" went nowhere');
     !/krillion\.com["/]/.test(agent) && !/krillion/i.test(fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Modes.swift'), 'utf8')),
     'and no address is baked in for it',
     'Routes already keeps what worked the first time; a guess in the source cannot be corrected by using it'
+  );
+}
+
+
+/*
+ * The board's bookkeeping is done in code
+ * ---------------------------------------
+ *
+ * Grove played a Wordle with A marked correct in the third square and then
+ * guessed SLOTH, CLOAK, ALOUD and GLOAT — not one of which has an A there —
+ * before finishing on FOALB, which is not a word. Every rule it needed was in
+ * its brief, written out plainly, and it still could not hold five rows of
+ * coloured tiles in its head while also choosing a word.
+ *
+ * Wrong job for a model, right one for ten lines of code. A board is a set of
+ * constraints: deriving them is arithmetic, satisfying them while picking a
+ * word people say is judgement. So the code does the arithmetic, hands over
+ * the answer, and checks the guess that comes back — the same split as
+ * everywhere else, where the model proposes and code decides.
+ *
+ * Run rather than read: what matters is what the thing refuses.
+ */
+laterSection('The board\'s bookkeeping is done in code', async () => {
+  const agent = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
+  check(
+    /Wordle\.brief\(page\.board\)/.test(agent),
+    'the constraints ride beside the tiles they were worked out from'
+  );
+  check(
+    /if let why = Wordle\.wrong\(text, by: page\.board\) \{/.test(agent),
+    'and a guess is checked before it is typed, not after',
+    'a guess that contradicts the screen costs one of six turns'
+  );
+  check(
+    /What the code cannot check is whether your guess is a real word/.test(agent),
+    'with the one thing code cannot do said plainly',
+    'FOALB satisfies every constraint and is not a word'
+  );
+
+  const swiftc = cp.spawnSync('which', ['swiftc'], { encoding: 'utf8' }).status === 0;
+  if (!swiftc) {
+    check(false, 'the board reader could not be run: no swiftc here',
+      'the source checks passed; what it refuses was NOT tested');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-wordle-'));
+  try {
+    fs.copyFileSync(path.join(ROOT, 'mac/Sources/Grove/Wordle.swift'), path.join(dir, 'Wordle.swift'));
+    // His actual board: CRANE with A correct in square 3, then SLOTH.
+    fs.writeFileSync(path.join(dir, 'main.swift'), `import Foundation
+func row(_ w: String, _ s: [String]) -> String {
+  zip(w.map { String($0) }, s).map { "\\($0) {\\($1)}" }.joined(separator: "\\n")
+}
+let board = [
+  row("CRANE", ["absent", "absent", "correct", "absent", "absent"]),
+  row("SLOTH", ["absent", "present", "present", "absent", "absent"]),
+].joined(separator: "\\n")
+for g in ["CLOAK", "ALOUD", "GLOAT", "FLOAT", "SHARP", "QUACK", "LOAMY"] {
+  print("\\(g)\\t\\(Wordle.wrong(g, by: board) == nil ? "allowed" : "refused")")
+}
+print("PATTERN\\t" + (Wordle.brief(board).contains("_ _ A _ _") ? "yes" : "no"))
+print("NOBOARD\\t" + (Wordle.brief("Rook {white}\\nPawn {black}").isEmpty ? "silent" : "GUESSED"))
+// Seven tiles in states it DOES recognise: a grid, but not five to a row.
+// The chess case above never reaches the row check, because its states are
+// filtered out first — so on its own it proves nothing about that guard.
+let odd = (0..<7).map { _ in "X {absent}" }.joined(separator: "\\n")
+print("ODDROW\\t" + (Wordle.brief(odd).isEmpty ? "silent" : "GUESSED"))
+`);
+    const built = cp.spawnSync('swiftc', ['-O', 'Wordle.swift', 'main.swift', '-o', 'run'], { cwd: dir, encoding: 'utf8' });
+    if (built.status !== 0) {
+      check(false, 'Wordle.swift did not compile on its own', String(built.stderr).slice(0, 300));
+      return;
+    }
+    const out = Object.fromEntries(
+      String(cp.spawnSync(path.join(dir, 'run'), [], { encoding: 'utf8' }).stdout)
+        .trim().split('\n').filter(Boolean).map((l) => l.split('\t'))
+    );
+    check(Object.keys(out).length === 10, 'every case was actually judged', `got ${Object.keys(out).length}`);
+    // The four it really played, each of which breaks the green A.
+    const played = ['CLOAK', 'ALOUD', 'GLOAT'].filter((g) => out[g] !== 'refused');
+    check(
+      played.length === 0,
+      'the guesses it actually made are refused',
+      `still allowed: ${played.join(', ')}`
+    );
+    check(
+      out.SHARP === 'refused' && out.QUACK === 'refused',
+      'so is anything reusing a letter the board ruled out'
+    );
+    check(out.LOAMY === 'allowed', 'and a guess that fits everything is allowed', `got ${out.LOAMY}`);
+    check(out.PATTERN === 'yes', 'the known squares are shown as a pattern');
+    /*
+     * A chess board and a spreadsheet both carry data-state. Guessing at one
+     * would be worse than silence, so anything that is not five-letter rows
+     * of these three states gets nothing.
+     */
+      check(out.NOBOARD === 'silent', 'and a board that is not this kind of board gets nothing said about it');
+    check(
+      out.ODDROW === 'silent',
+      'nor one whose rows are not five wide',
+      'the chess case never reaches that guard, because its states are filtered out first'
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/*
+ * A click on a floating panel counts the first time
+ * -------------------------------------------------
+ *
+ * AppKit spends the first click on a window that is not key just bringing it
+ * forward, and never delivers it to the content. On an ordinary window nobody
+ * notices — you clicked to focus it. On a panel already hanging over
+ * everything it reads as the button not working, and the button it cost most
+ * was **Stop**: pressed while the agent was running, when the agent had just
+ * activated Chrome, so the panel was never key and every press was the one
+ * being eaten.
+ */
+section('A click on a floating panel counts the first time');
+{
+  const notch = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Notch.swift'), 'utf8');
+  check(
+    /override func acceptsFirstMouse\(for event: NSEvent\?\) -> Bool \{ true \}/.test(notch),
+    'the panel\'s content is live even when the panel is not key'
+  );
+  check(
+    /web = LiveWebView\(frame:/.test(notch),
+    'and the panel actually uses it',
+    'a class nothing instantiates is a fix that was never applied'
   );
 }
 

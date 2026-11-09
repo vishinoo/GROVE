@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     notch.onGlance = { [weak self] in self?.remark() }
     notch.wantsMic = { [weak self] mode, data in self?.openMicOn(mode, data) ?? false }
+    // The agent is about to send real keys: the panel lets go of them first.
+    Browser.releaseKeyboard = { [weak self] in self?.notch.releaseKeyboard() }
     notch.onMessage = { [weak self] message in self?.fromPanel(message) }
 
     link.onLook = { [weak self] incoming in

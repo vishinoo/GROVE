@@ -26,6 +26,24 @@ final class KeyablePanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
+/**
+  A web view whose first click counts.
+
+  By default AppKit spends the first click on a window that is not key just
+  bringing it forward, and never delivers it to the content. On an ordinary
+  window nobody notices — you clicked to focus it. On a floating panel that
+  is already in front of everything, it reads as the button not working, and
+  the one button it was costing most was **Stop**: pressed while the agent
+  was running, when the agent had just activated Chrome, so the panel was
+  never key and every press was the one being eaten.
+
+  Accepting first mouse says the content is always live, which is what a
+  panel hanging over everything has to be.
+*/
+final class LiveWebView: WKWebView {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
   static let width: CGFloat = 640
   static let height: CGFloat = 360
@@ -79,7 +97,7 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
       defer: false
     )
     let config = WKWebViewConfiguration()
-    web = WKWebView(frame: NSRect(x: 0, y: 0, width: Notch.width, height: Notch.height), configuration: config)
+    web = LiveWebView(frame: NSRect(x: 0, y: 0, width: Notch.width, height: Notch.height), configuration: config)
     super.init()
 
     config.userContentController.add(self, name: "grove")
@@ -296,6 +314,20 @@ final class Notch: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
   }
 
   // MARK: the page
+
+  /**
+    Let go of the keyboard, so real keys reach the app in front.
+
+    A non-activating panel keeps key status even after another app is
+    activated — that is what "non-activating" buys and what makes it able to
+    steal every keystroke the agent sends. The only way to give it up is to
+    stop needing it: blur whatever the page has focused, and order the panel
+    forward again without asking for key.
+  */
+  func releaseKeyboard() {
+    js("document.activeElement && document.activeElement.blur && document.activeElement.blur()")
+    panel.orderFront(nil)
+  }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let body = message.body as? [String: Any] else { return }

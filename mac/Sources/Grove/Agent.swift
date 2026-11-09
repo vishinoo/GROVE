@@ -825,6 +825,23 @@ final class Agent {
         task.history.append("Clicked [\(n)] \(label) → \(r)")
         await Browser.quiet()
       case "keys":
+        /*
+          A guess that contradicts the screen is refused before it is typed.
+
+          Wordle with A already green in the third square, and it guessed
+          SLOTH, CLOAK, ALOUD and GLOAT — not one of them with an A there.
+          Every rule was in its brief and it still could not hold five rows
+          of coloured tiles in its head while choosing a word.
+
+          So the board is turned into constraints in code and the guess is
+          checked against them. It costs nothing when there is no board, and
+          when there is, it spends a model call instead of one of six turns.
+        */
+        if let why = Wordle.wrong(text, by: page.board) {
+          task.history.append("That guess cannot be right: \(why) Look at the board again and guess a real word that fits everything already known.")
+          Log.say("agent: \(task.id) refused the guess \(text) — \(why)")
+          continue
+        }
         // Real key presses, for pages that listen to the keyboard rather than
         // a box — a game board, a shortcut. Typed into a field, Wordle saw
         // nothing; pressed, it fills the row.
@@ -1069,7 +1086,7 @@ final class Agent {
   - Asking interrupts them, so it is rare. Never ask to check something they already said, whether to carry on, "is this right?" about anything that costs nothing, or in the middle of a step. Pick the obvious choice yourself for things that cost nothing: the first good video, the top results, the usual site.
   - Say done only for what you did in this task, or for what you were asked to look at. A result already on the page when you arrived (a finished game, an old order) is not your result: start a new one, or say plainly that it was already like that.
   - When "So far" says they said yes and it was pressed, that step is finished. Look at the page: if the goal is reached, reply done. Never press, type or send it again.
-  - Games and puzzles (Wordle and the like): read the board's states carefully before every guess. A letter marked correct stays in that exact position; present means it is in the word but not in that position; absent means it is not in the word at all, so never use it again. Work out every constraint, then guess a real English word that satisfies all of them. One guess per move: keys with the whole word and enter true. Never press an on-screen keyboard key by key. Close any help or welcome dialog first.
+  - Games and puzzles (Wordle and the like): the constraints under the board are worked out from the tiles in code — trust them over your own reading, and never guess a word that breaks one, because a guess like that is refused before it is typed and costs you a move for nothing. What the code cannot check is whether your guess is a real word: if the page says it is not in the word list, that guess did not count, so pick a different real word rather than pressing on. Read the board's states carefully before every guess. A letter marked correct stays in that exact position; present means it is in the word but not in that position; absent means it is not in the word at all, so never use it again. Work out every constraint, then guess a real English word that satisfies all of them. One guess per move: keys with the whole word and enter true. Never press an on-screen keyboard key by key. Close any help or welcome dialog first.
   - Chess: "play chess" means start a game and play it to the end, not stop once it has started. The Chess section lists every piece by square and which colour is yours. On your turn, think, then make one strong, sound move with move; the app then waits for their reply. Find whose turn it is from the move list in the text and from which pieces have moved. While waiting for an opponent to join or to move, wait. Never resign or offer a draw unless asked. If a promotion choice appears, pick the queen. When the game is over, done with the result in a sentence.
   - Options on an item (size, sides, extras, how many): each is listed with its words and whether it is checked. Pick exactly what they chose, then read the list again to see every one says checked before adding it; a choice that did not take is clicked again or by its words. The yes for adding names every option picked.
   - Food and shopping: if they did not name the exact item or restaurant, ask, offering the best two or three by name and price. Never use quick-add on something they did not choose. Ignore existing carts unless they mention them.
@@ -1205,6 +1222,7 @@ final class Agent {
     \(page.popup.isEmpty ? "" : "\nA popup is over the page (its buttons are marked popup): \(page.popup)")
     \(page.frames.isEmpty ? "" : "\nFrames from other sites on this page (their insides are not listed and cannot be pressed from here):\n" + page.frames)
     \(page.board.isEmpty ? "" : "\nBoard:\n" + page.board)
+    \(Wordle.brief(page.board).isEmpty ? "" : "\n" + Wordle.brief(page.board))
     \(page.chess.isEmpty ? "" : "\nChess:\n" + page.chess)
 
     Text:
@@ -1747,6 +1765,26 @@ enum Browser {
       Log.say("agent: not \(what) — Grove is the window in front, and it will not type into itself")
       return false
     }
+    /*
+      And not while a Grove window holds the keyboard, which is a different
+      question from which app is in front.
+
+      The notch is a **non-activating** panel: it can be the key window —
+      the one every keystroke goes to — without Grove ever becoming the
+      frontmost application. So this check, written against the frontmost
+      app, was looking at Chrome and waving the keys through into Grove's
+      own ask box. "Backspace Backspace Backspace cloak" went there instead
+      of into Wordle.
+
+      Refusing is the right answer and not a stall: either the person is
+      typing, in which case typing over them is the bug, or the panel took
+      the keyboard on its own, which `releaseKeyboard` below hands back
+      before this is ever reached.
+    */
+    if NSApp.keyWindow != nil {
+      Log.say("agent: not \(what) — a Grove window has the keyboard")
+      return false
+    }
     return true
   }
 
@@ -1828,9 +1866,22 @@ enum Browser {
     }
   }
 
+  /** Set by main.swift: let go of the keyboard before real keys are sent. */
+  nonisolated(unsafe) static var releaseKeyboard: (() -> Void)?
+
   static func borrow<T>(_ body: () async -> T) async -> T {
     let was = NSWorkspace.shared.frontmostApplication
     await waitForAGap()
+    /*
+      Hand the keyboard back before taking the screen.
+
+      Grove's panel can hold it without being the app in front, so bringing
+      Chrome forward is not enough on its own: the panel keeps the keys and
+      everything typed lands in it. Blurring whatever it has focused is what
+      actually lets go, and it happens after the gap, so nothing is taken
+      out from under somebody mid-word.
+    */
+    await MainActor.run { releaseKeyboard?() }
     await front()
     let result = await body()
     // Everything real Grove does happens in here, so this is the one place
