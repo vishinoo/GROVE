@@ -5512,6 +5512,155 @@ section('A newer request of theirs is not a stop');
   );
 }
 
+
+/**
+ * Reading an email, and not reading somebody else's name back as them.
+ *
+ * Two complaints with one shape: Grove took for ever to "properly read" an
+ * email, and kept answering about LinkedIn while the subject was other people.
+ *
+ * Both are run rather than read, because both are about what an ability
+ * actually returns. The first is a number — 200 characters of a 693-character
+ * message is not a reading, and no amount of asking again could make it one,
+ * since the rest was never anywhere in the app. The second is a shape: a
+ * platform writing under somebody's name, which no source check can tell from
+ * that somebody writing.
+ */
+laterSection('An email asked for is read, and a platform is not a person', async () => {
+  const google = require(path.join(OUT, 'lib/google.js'));
+  const search = ALL.find((a) => a.id === 'mail.search');
+  const important = ALL.find((a) => a.id === 'mail.important');
+  check(Boolean(search && important), 'there is a mail.search and a mail.important to drive');
+  if (!search || !important) return;
+
+  const keep = { searchMail: google.searchMail, allowed: google.allowed };
+  google.allowed = async () => true;
+
+  // Long enough that the old 200-character cut lands in the middle of it, with
+  // the things somebody actually needs — the date, the time, the deadline —
+  // deliberately placed after that cut.
+  const TAIL = 'Please reply by Friday the 21st to confirm, and we can look at the 26th instead if that suits better.';
+  const LONG = {
+    from: '"Admissions Office" <admissions@ualberta.ca>',
+    subject: 'Final round interview',
+    date: 'Thu, 13 Nov 2025 09:12:00 -0700',
+    snippet: 'Hi there,',
+    body:
+      'Hi there, thanks for your patience. The panel met on Tuesday and we have finished reviewing every ' +
+      'application for the summer analyst programme. We would like to invite you to a final round interview ' +
+      'on the 24th of November at 10:30, which runs for about ninety minutes and is held over video. ' + TAIL,
+  };
+  const NOTIFICATION = {
+    from: '"Sarah Chen via LinkedIn" <messaging-digest-noreply@linkedin.com>',
+    subject: 'Sarah Chen sent you a message',
+    snippet: 'Sarah Chen: saw you were looking at analyst roles',
+    body: 'Sarah Chen sent you a message on LinkedIn. View it in the app.',
+  };
+  const INVITE = {
+    from: '"Mark Lee" <invitations@linkedin.com>',
+    subject: 'Mark Lee would like to connect',
+    snippet: 'Mark Lee wants to connect with you on LinkedIn',
+    body: 'Mark Lee would like to connect with you on LinkedIn.',
+  };
+  const HER = {
+    from: '"Sarah Chen" <s.chen@ualberta.ca>',
+    subject: 'Re: study group',
+    snippet: 'Can we move it to 4?',
+    body: 'Can we move it to 4? I have a lab until 3.',
+  };
+  // A mailing list whose address gives nothing away: "grove-dev" is not a
+  // mailing-system word and there is no no-reply in it, so "via" is the only
+  // thing saying this is not Sarah writing. Google Groups, Slack and Medium
+  // all send exactly this shape.
+  const LIST = {
+    from: '"Sarah Chen via grove-dev" <grove-dev@googlegroups.com>',
+    subject: 'Re: the build is red again',
+    snippet: 'Looks like the lockfile drifted',
+    body: 'Looks like the lockfile drifted. Posting here so everyone sees it.',
+  };
+  // Scores high enough to be listed whatever happens, so the question is not
+  // whether it is raised but what Grove is told about it: the `why` is read by
+  // the model, and "a person, not a service" about a mailing system is a
+  // sentence it will repeat.
+  const LOUD = {
+    from: '"Priya Shah" <invitations@linkedin.com>',
+    subject: 'Priya Shah: can you send the deck by Friday?',
+    snippet: 'Priya Shah messaged you on LinkedIn',
+    body: 'Priya Shah messaged you on LinkedIn.',
+  };
+
+  try {
+    google.searchMail = async () => [LONG];
+    const read = await search.run({ from: 'admissions' });
+    check(
+      (read.detail ?? '').includes(TAIL),
+      'one email asked for comes back whole, not cut off a third of the way in',
+      `${(read.detail ?? '').length} characters of a ${LONG.body.length}-character message`
+    );
+
+    const picked = await search.run({ from: 'admissions', which: 'most recent' });
+    check(
+      (picked.detail ?? '').includes(TAIL),
+      'and so does the one picked out of several by position'
+    );
+
+    // Several still get the gist each: a list of five whole emails is a prompt
+    // nobody can afford, and that cut was never the bug.
+    google.searchMail = async () => [LONG, { ...LONG, subject: 'Second' }, { ...LONG, subject: 'Third' }];
+    const list = await search.run({ from: 'admissions' });
+    check(!(list.detail ?? '').includes(TAIL), 'several at once are still summarised rather than read out whole');
+
+    google.searchMail = async () => [NOTIFICATION];
+    const only = await search.run({ from: 'Sarah' });
+    check(
+      /nothing from sarah/i.test(only.spoken) && /linkedin/i.test(only.spoken),
+      'mail carrying their name from a platform is said as that, not read back as them',
+      only.spoken
+    );
+    check(/LinkedIn/.test(only.spoken), 'and the service is spelt the way it spells itself', only.spoken);
+
+    google.searchMail = async () => [NOTIFICATION, HER];
+    const hers = await search.run({ from: 'Sarah' });
+    check(/study group/i.test(hers.spoken), 'her own mail wins over the notification about her', hers.spoken);
+
+    google.searchMail = async () => [NOTIFICATION, INVITE];
+    const named = await search.run({ from: 'LinkedIn' });
+    check(
+      !/nothing from/i.test(named.spoken),
+      'and naming the platform itself still answers with its mail',
+      named.spoken
+    );
+
+    google.searchMail = async () => [LIST];
+    const list2 = await search.run({ from: 'Sarah' });
+    check(
+      /nothing from sarah/i.test(list2.spoken),
+      '"via" alone is enough — a list posting under her name is not her',
+      list2.spoken
+    );
+
+    google.searchMail = async () => [NOTIFICATION, INVITE, HER];
+    const needs = await important.run({});
+    const attention = `${needs.spoken}\n${needs.detail ?? ''}`;
+    check(
+      /study group/i.test(attention) &&
+        !/Needs attention[\s\S]*would like to connect/i.test(attention),
+      'a connection request is not "a person, not a service" because its display name has two words',
+      attention
+    );
+
+    google.searchMail = async () => [LOUD];
+    const loud = await important.run({});
+    check(
+      !/a person, not a service/i.test(`${loud.spoken}\n${loud.detail ?? ''}`),
+      'and one that does get raised is never described to the model as a person',
+      `${loud.spoken}\n${loud.detail ?? ''}`
+    );
+  } finally {
+    Object.assign(google, keep);
+  }
+});
+
 /* ------------------------------------------------------------- verdict */
 
 /*

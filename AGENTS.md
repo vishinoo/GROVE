@@ -1131,6 +1131,69 @@ model, which invents names. Texts are left in your own voice.
   Memory screen, with the address on the confirmation card every time, which
   is what makes going stale survivable.
 
+## Reading an email, and whose name is on it
+
+Two complaints with one shape behind them, both about mail: Grove took for
+ever to "properly read" an email, and kept answering about LinkedIn while the
+subject was other people.
+
+**An email asked for comes back whole.** Every message body was cut to 200
+characters on its way into `detail` — a rule written for a *list* of messages
+and applied to a *reading*. Asked to read one email, Grove said the greeting
+and the first sentence and stopped. Measured on a real 693-character message,
+`detail` came back as 255: the interview date, the time, the deadline to reply
+and the alternative date were all past the cut, and **nothing in the app still
+held them**. So asking again could not help — "read me the whole thing"
+re-runs the search and gets the identical 255 characters back, for ever. That
+is the whole of "it takes forever to properly read me the email": not slowness,
+an answer that could never arrive.
+
+Which is this file's own rule — the full data goes in `detail`, `spoken` is
+shortened for an ear — not being followed. The gist stays for several messages
+at once, where it is doing the job it was written for. Measured against the
+live model: with the old 255 characters it produced **an empty reply**; with
+the whole message it gives the date, the time, the format, the deadline and the
+fallback date, and offers to reply.
+
+**A platform writing under somebody's name is not that somebody.** LinkedIn
+does not send mail as "LinkedIn". It sends `"Sarah Chen via LinkedIn"
+<messaging-digest-noreply@linkedin.com>`, and `"Mark Lee"
+<invitations@linkedin.com>`, and `"LinkedIn Job Alerts"` — a real person's name
+in the display name and a mailing system behind it. One shape, two failures:
+
+- **"Did Sarah email me" found the notification rather than Sarah.** Gmail's
+  `from:` reads the display name, so a platform carrying her name matched and
+  was read out as though she had written it. Which is exactly the complaint —
+  LinkedIn, continuously, while asking about *other people*, because other
+  people's names are what those messages are made of.
+- **`mail.important` scored it "a person, not a service".** Its only test was a
+  display name of two or more words. "LinkedIn Job Alerts" is three. The
+  comment above it said "'LinkedIn' does not [count]", which is true of the
+  bare word and true of almost nothing LinkedIn actually sends — a rule that
+  reads as obviously correct and is wrong on every real example of the thing it
+  names.
+
+The display name is the half that can be set to anything, so the **address**
+decides. A local part whose words are a mailing system is one whatever name is
+in front of it, and so is "via" in the display name — the convention every one
+of these uses to say exactly that. A whole word, never a substring: "Olivia"
+and "trivia" contain "via", "jobson" contains "jobs". `"via"` earns its place
+separately from the word list, because a Google Groups or Slack posting gives
+nothing away in its address (`grove-dev@googlegroups.com`) and "via" is the
+only thing saying it is not her.
+
+**Said, not swallowed.** When the only thing matching a name is a platform,
+Grove says so — *"nothing from Sarah; the only thing with her name on it is a
+LinkedIn notification"* — rather than reading a job alert out in her voice.
+Naming the platform itself ("anything from LinkedIn") still answers normally,
+because that is a question about exactly these, and filtering them there would
+be the same failure pointing the other way.
+
+`npm run verify` runs the real abilities with Gmail stubbed, because both
+halves are about what an ability *returns*: a character count no source check
+can see, and a sender shape no source check can tell from a person. Every one
+of its guards was removed in turn and shown to fail.
+
 ## Typing into something you cannot see
 
 Two defaults, both of which type-check, read correctly and fail by quietly

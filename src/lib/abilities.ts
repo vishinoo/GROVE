@@ -404,15 +404,123 @@ function gistOf(text: string, max = 220): string {
  * Spoken replies are shaped for an ear, so they drop dates and bodies. The model
  * answers follow-ups — "what did Priya actually say", "when did that arrive" —
  * and can only do that from what it was given.
+ *
+ * **One message asked for by name comes back whole.** Every body here used to
+ * be cut to 200 characters, which is a rule written for a list and applied to
+ * a reading: asked to read one email, Grove said the greeting and the first
+ * sentence and stopped. Measured on a real 693-character message, `detail`
+ * came back as 255 — the interview date, the time and the deadline to reply
+ * were all past the cut, and *nothing in the app still held them*. So asking
+ * again could not help: "read me the whole thing" re-ran the search and got
+ * the identical 255 characters back, for ever.
+ *
+ * Which is the rule in AGENTS.md — the full data goes in `detail`, `spoken` is
+ * shortened for an ear — not being followed. The gist stays for a list of
+ * several, where it is doing the job it was written for: the body is for the
+ * message somebody actually asked to hear.
  */
-function messageLines(messages: { from?: string; subject?: string; date?: string; snippet?: string; body?: string }[]): string {
+function messageLines(
+  messages: { from?: string; subject?: string; date?: string; snippet?: string; body?: string }[],
+  { whole = false }: { whole?: boolean } = {}
+): string {
   return messages
     .slice(0, 8)
     .map((m) => {
-      const gist = gistOf(m.body || m.snippet || '', 200);
-      return `From ${saySender(m.from ?? '')} — "${readable(m.subject ?? '')}"${m.date ? ` — ${m.date}` : ''}${gist ? ` — ${gist}` : ''}`;
+      const text = readable(m.body || m.snippet || '');
+      const said = whole ? text : gistOf(m.body || m.snippet || '', 200);
+      return `From ${saySender(m.from ?? '')} — "${readable(m.subject ?? '')}"${m.date ? ` — ${m.date}` : ''}${said ? ` — ${said}` : ''}`;
     })
     .join('\n');
+}
+
+/**
+ * A mailing system with somebody's name on the front of it.
+ *
+ * LinkedIn does not send mail as "LinkedIn". It sends `"Sarah Chen via
+ * LinkedIn" <messaging-digest-noreply@linkedin.com>`, and `"Mark Lee"
+ * <invitations@linkedin.com>`, and `"LinkedIn Job Alerts" <...>` — a real
+ * person's name in the display name and a mailing system behind it. Which
+ * broke two different things with one shape:
+ *
+ * - **"did Sarah email me" found the notification rather than Sarah.** Gmail's
+ *   `from:` reads the display name, so a platform carrying her name matched,
+ *   and Grove read it out as though she had written it. Measured against this
+ *   person's own complaint: LinkedIn, continuously, while asking about other
+ *   people — because other people's names are what those messages are made of.
+ * - **`mail.important` scored it "a person, not a service."** Its only test
+ *   was a display name of two or more words. "LinkedIn Job Alerts" is three.
+ *   The comment above it said "'LinkedIn' does not [count]", which is true of
+ *   the bare word and true of almost nothing LinkedIn actually sends.
+ *
+ * The display name is the half that can be set to anything, so the **address**
+ * decides. A local part whose words are a mailing system is one whatever name
+ * is in front of it, and so is "via" in the display name, which is the
+ * convention every one of these uses to say exactly that.
+ *
+ * A whole word, never a substring — the rule this codebase keeps relearning.
+ * "Olivia" and "trivia" contain "via"; "jobson" contains "jobs".
+ */
+const MAILING_SYSTEM = new Set([
+  'noreply', 'donotreply', 'notification', 'notifications', 'notify', 'alert', 'alerts',
+  'job', 'jobs', 'listing', 'listings', 'invitation', 'invitations', 'invite', 'invites',
+  'messaging', 'digest', 'digests', 'member', 'members', 'update', 'updates',
+  'newsletter', 'news', 'mailer', 'mailing', 'bounce', 'bounces', 'marketing', 'promo',
+  'promotions', 'info', 'hello', 'team', 'support', 'billing', 'automated', 'auto',
+]);
+
+function fromAPlatform(from: string): boolean {
+  const header = (from ?? '').replace(/"/g, '').toLowerCase();
+  const shown = header.replace(/<.*/, '');
+  if (/(?:^|\s)via(?:\s|$)/.test(shown)) return true;
+  const local = (/<([^>]+)>/.exec(header)?.[1] ?? header).split('@')[0].trim();
+  if (!local) return false;
+  // Run together as well as split apart, so do-not-reply, donotreply and
+  // do_not_reply are one rule rather than three. A substring is safe for these
+  // two alone: no name has "noreply" inside it.
+  const flat = local.replace(/[^a-z]/g, '');
+  if (flat.includes('noreply') || flat.includes('donotreply')) return true;
+  return local.split(/[^a-z]+/).some((word) => word.length > 1 && MAILING_SYSTEM.has(word));
+}
+
+/**
+ * "linkedin.com" said the way somebody would say it.
+ *
+ * The platform spells itself correctly in its own display name — "Sarah Chen
+ * via LinkedIn" — and capitalising the domain label instead gives "Linkedin",
+ * which is the small kind of wrong that makes a sentence read as written by a
+ * machine. So the display name is preferred where it carries the word, and a
+ * list of how each service spells itself is deliberately not kept: a file full
+ * of those goes stale the week a new one appears.
+ */
+function serviceName(from: string): string {
+  const address = /<([^>]+)>/.exec(from ?? '')?.[1] ?? from ?? '';
+  const domain = address.split('@')[1] ?? '';
+  const label = domain
+    .split('.')
+    .filter((part) => part && !/^(com|net|org|co|io|uk|ca|mail|email)$/.test(part))
+    .pop();
+  if (!label) return 'a mailing list';
+  const safe = label.replace(/[^a-z0-9]/gi, '');
+  const shown = (from ?? '').replace(/<.*/, '');
+  const spelt = safe ? new RegExp(`\\b${safe}\\b`, 'i').exec(shown) : null;
+  return spelt ? spelt[0] : label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/**
+ * The mail that is really from the person they named.
+ *
+ * Unless they named the platform itself: "anything from LinkedIn" is a
+ * question about exactly these, and answering it with "nothing" would be the
+ * same failure pointing the other way.
+ */
+function reallyFrom<T extends { from?: string }>(messages: T[], named: string) {
+  const wanted = (named || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const meantIt = (m: T) => {
+    const address = /<([^>]+)>/.exec(m.from ?? '')?.[1] ?? m.from ?? '';
+    return wanted.length > 2 && address.toLowerCase().replace(/[^a-z0-9]/g, '').includes(wanted);
+  };
+  const theirs = messages.filter((m) => !fromAPlatform(m.from ?? '') || meantIt(m));
+  return { theirs, platform: messages.filter((m) => !theirs.includes(m)) };
 }
 
 /**
@@ -740,7 +848,7 @@ const MAIL_READ: Ability = {
     if (args.about) params.set('q', args.about);
     params.set('limit', '3');
 
-    const messages = await google.searchMail({
+    const found = await google.searchMail({
       from: args.from,
       about: args.about,
       since: args.when,
@@ -748,11 +856,33 @@ const MAIL_READ: Ability = {
       // Enough to answer "which of them" rather than only "the newest one".
       limit: 5,
     });
-    if (messages === null) {
+    if (found === null) {
       return { ok: false, spoken: google.explain('your mail') };
     }
     const who = args.from ? ` from ${args.from}` : '';
-    if (messages.length === 0) return { ok: true, spoken: `Nothing${who}.` };
+    if (found.length === 0) return { ok: true, spoken: `Nothing${who}.` };
+
+    // Mail *about* somebody is not mail *from* them. See `fromAPlatform`.
+    //
+    // Only when they named a sender: with nobody named, "what's my most recent
+    // email" means the literal newest one, and hiding it because a service
+    // sent it would be answering a different question.
+    let messages = found;
+    if (args.from) {
+      const { theirs, platform } = reallyFrom(found, args.from);
+      if (theirs.length > 0) {
+        messages = theirs;
+      } else {
+        // Said rather than passed off as theirs — the difference between
+        // "nothing from Sarah" and reading a job alert out in her voice.
+        const name = saySender(args.from);
+        return {
+          ok: true,
+          spoken: `Nothing from ${name} — the only thing with their name on it is a ${serviceName(platform[0].from ?? '')} notification.`,
+          detail: `No mail actually from ${name}. What matched was a mailing system carrying their name:\n${messageLines(platform)}\n[Say nothing specific from these as though ${name} had written it.]`,
+        };
+      }
+    }
 
     const [first] = messages;
     const sender = saySender(first.from ?? '');
@@ -773,7 +903,7 @@ const MAIL_READ: Ability = {
       return {
         ok: true,
         spoken: what ? `${who}, ${what}. ${gist}`.trim() : `${who} wrote. ${gist}`.trim(),
-        detail: messageLines([pick]),
+        detail: messageLines([pick], { whole: true }),
       };
     }
 
@@ -789,7 +919,7 @@ const MAIL_READ: Ability = {
       if (gist && !subject.toLowerCase().includes(gist.slice(0, 24).toLowerCase())) {
         line += ` ${gist}`;
       }
-      return { ok: true, spoken: line, detail: messageLines([first]) };
+      return { ok: true, spoken: line, detail: messageLines([first], { whole: true }) };
     }
 
     // Subjects, not a headcount.
@@ -1536,19 +1666,26 @@ const MAIL_DIGEST: Ability = {
     'recap my inbox today',
   ],
   run: async (args) => {
-    const messages = await google.searchMail({
+    const found = await google.searchMail({
       from: args.from,
       about: args.about,
       since: args.when,
       // Five, capped deliberately. See above.
       limit: 5,
     });
-    if (messages === null) {
+    if (found === null) {
       return { ok: false, spoken: google.explain('your mail') };
     }
 
     const scope = args.from ? ` from ${args.from}` : args.when ? ` from ${args.when}` : '';
-    if (messages.length === 0) return { ok: true, spoken: `Nothing${scope}.` };
+    if (found.length === 0) return { ok: true, spoken: `Nothing${scope}.` };
+
+    // "Catch me up on everything from Priya" has the same hole as mail.search:
+    // a platform writing under her name is not her. See `fromAPlatform`.
+    const messages = args.from ? (reallyFrom(found, args.from).theirs ?? []) : found;
+    if (messages.length === 0) {
+      return { ok: true, spoken: `Nothing${scope} — only notifications carrying their name.` };
+    }
 
     const digest = await lightDigest(
       messages.map((m) => ({
@@ -1561,7 +1698,7 @@ const MAIL_DIGEST: Ability = {
 
     // The full messages go back either way, so the model can recap from them
     // itself if the digest step failed — or answer "what did Priya say" next.
-    const detail = messageLines(messages);
+    const detail = messageLines(messages, { whole: messages.length === 1 });
     if (!digest) {
       return { ok: true, spoken: `${messages.length} messages${scope}.`, detail };
     }
@@ -4312,19 +4449,23 @@ const MAIL_IMPORTANT: Ability = {
         const text = `${m.subject} ${m.snippet}`.toLowerCase();
         let score = 0;
         const why: string[] = [];
-        if (/no-?reply|donotreply|notifications?@|newsletter|marketing|updates@|info@/.test(from)) score -= 4;
+        const platform = fromAPlatform(m.from);
+        if (platform) score -= 4;
         if (/unsubscribe|% off|sale|deal|webinar|promo|offer ends/.test(text)) score -= 3;
         if (known.has(from.replace(/<.*/, '').trim().split(/\s+/)[0])) {
           score += 3;
           why.push('someone you know');
         }
         // A person writing to you, rather than a system writing at you: a
-        // display name of two or more words. "Prof. Chen" counts and
-        // "LinkedIn" does not, which is the whole distinction being drawn.
-        if (
-          !/@(?:no-?reply|mailer|bounce)/.test(from) &&
-          /^[A-Za-z][\w.,'-]*(?:\s+[A-Za-z][\w.,'-]*)+\s*</.test(m.from.replace(/"/g, '').trim())
-        ) {
+        // display name of two or more words, and an address that is not a
+        // mailing system.
+        //
+        // The second half is the whole fix. A display name is set by whoever
+        // sends, so on its own it credits every bulk sender that writes one:
+        // "LinkedIn Job Alerts" is three words, "Sarah Chen via LinkedIn" is
+        // four, and `"Mark Lee" <invitations@linkedin.com>` is a stranger's
+        // connection request scoring the same as a message from a friend.
+        if (!platform && /^[A-Za-z][\w.,'-]*(?:\s+[A-Za-z][\w.,'-]*)+\s*</.test(m.from.replace(/"/g, '').trim())) {
           score += 2;
           why.push('a person, not a service');
         }
