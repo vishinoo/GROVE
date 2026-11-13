@@ -1926,6 +1926,25 @@ only then, so a click that worked is never doubled.
 it replaced was reset by the next run to start: Stop pressed six times while
 a chess game kept moving, and closing its tab sent it back to chess.com.
 
+**But the generation moves for two reasons, and the run that ends by it could
+not tell them apart.** They stopped it, or their own next sentence replaced it.
+Both came back `"Stopped."` — and because a line written in code is `plain`, it
+went to `Say.line` to be worded, which handed a piece of housekeeping to a
+model and got back a sentence with a question on the end. Half a second after
+"Play Krillion and wait at the prompt": *"Krillion's paused for you. Want me to
+put on something else, or are we throwing in the towel?"* Asked to play, Grove
+announced it had stopped and offered to do something else instead. All three
+lines of that shape in the log are Krillion, which is the game he has twice
+said Grove is bad at — and from where he sat, that is what being bad at it
+looked like.
+
+So a stop records the generation it moved to, and `overtaken` asks which of the
+two happened. Theirs is a stop and says so; a newer run of their own is
+`replaced`, which is **not** `plain`, shows no card and sends the phone
+nothing: the request that replaced it is the live one and will answer for
+itself. One place builds the stopped result, because three sites each deciding
+this is three chances to miss it, and it was missed in all three.
+
 **The phone hears everything the Mac does.** `news {what, state, said, task,
 speak}` goes to the phone when any Mac job ends and for every ask decided at
 the Mac, so the phone, which is what talks to the glasses, has the context
@@ -2087,10 +2106,36 @@ because `NSAppleScript` runs on the main thread, and a hung poll was also a
 frozen notch. Measured: from `go` to the click, 5s, down from 15.
 
 **And a check without a picture was a rubber stamp.** It sent the lite model a
-`thinkingConfig`, which the lite model refuses outright. A check that could not
-run counts as a pass, so every one of them passed with no reason given. The
-same bug as the agent's dead fallback, a second time. It is logged now when it
-happens.
+`thinkingConfig`, which the lite model refuses outright — 400, the whole
+request, before it reads a word. A check that could not run counted as a pass,
+so every one of them passed with no reason given. The same bug as the agent's
+dead fallback, a second time.
+
+**That paragraph said "it is logged now when it happens" for three releases
+while it was still happening.** The fix had reached the picture branch and not
+the text-only one, which is every ordinary web page — so a done on a page of
+words was never checked at all. In the log: seven `check passed:` with nothing
+after the colon, against one refusal in two thousand lines. Google Finance's
+front page was accepted as "pull up the stock watchlist", and a mode that
+played no music was accepted as finished.
+
+**A check that could not run is now a third thing, not a pass.** `(ok: Bool,
+why: String)` has no way to say "I did not judge this", which is why nobody
+noticed: the state existed, and the only word available for it was the wrong
+one. It still lets the done through — a dead network must not strand a job
+that worked — but it is logged as itself, and it never teaches a `Routes`
+lesson, because an unverified done is not evidence worth learning from.
+
+**And the check written to catch the field excused the line that had it.**
+`npm run verify` filtered out any line mentioning `maxOutputTokens`, meaning
+to wave through what looked like ordinary config rather than a model choice;
+the bug was a whole `generationConfig` dict with both fields inside the same
+brackets. So it printed `ok  with none of them unguarded` while sitting
+directly on top of the unguarded line — this harness's own worst failure for
+the fourth time, a check that quietly stops checking and keeps looking green.
+There is no exemption now, it reads every Swift file rather than the one that
+happened to be wrong, and the rule is run against the real bug and against the
+fix.
 
 **Typing in an app only pastes.** Select-all and delete is how a web box is
 cleared, and in an app it is how a misplaced click into a code editor, instead of
@@ -2494,6 +2539,36 @@ npx expo lint
 npx expo export --platform web    # catches bad imports across every route
 npx expo install --check
 ```
+
+## A mode they have not got is said, not browsed for
+
+`mac/Sources/Grove/NearMiss.swift`. "Start cold mode on the Mac" is two edits
+from `code`, a mode that exists. The matcher wants the name in full, so it
+matched nothing, and the sentence went on to the browser agent as ordinary web
+work: a tab opened, a few presses, a failure — which reads as Grove having lost
+the thread of the whole request. It had not lost the thread. It had misheard
+one word, and the list of mode names was the only thing in the building that
+could have said so.
+
+**The whole risk is the false catch.** "Put the browser in dark mode", "turn on
+reader mode" and "full screen mode" are real jobs for the browser and have to
+keep reaching it, so the word has to be within a letter or two of a mode they
+actually have, and something in the sentence has to be asking for one. A miss
+costs exactly what it cost before; a false catch breaks a job somebody asked
+for.
+
+Its own file because it has to be **run** to be believed: `Modes.swift` cannot
+be compiled on its own, so a matcher living in it could never be tested, and
+whether a rule of this shape fires on a sentence nobody thought of is not
+something anybody can tell by reading it. `npm run verify` compiles it and runs
+twenty sentences through it — five that must be offered a name, and fifteen
+that must be left alone.
+
+**The first version was too strict to catch its own case.** The slack was
+scaled to a third of the word's length, which reads as careful; "cold" to
+"code" is *two* edits — the l becomes a d and the d becomes an e — and a
+four-letter word was allowed one. Every source check above it passed. Found by
+running the table.
 
 ## A word put right stays right
 
