@@ -150,6 +150,18 @@ enum Modes {
     return nil
   }
 
+  /**
+    A goal naming a mode they have not got, when it is a near miss for one they
+    have. The rule itself is in NearMiss.swift, which is pure and gets run by
+    the harness; this only turns the name it gives back into the mode.
+  */
+  static func nearMiss(_ goal: String) -> (said: String, meant: Mode)? {
+    let names = all.filter { !$0.name.isEmpty }.map { $0.name }
+    guard let hit = NearMiss.mode(in: goal, names: names),
+          let mode = all.first(where: { $0.name == hit.meant }) else { return nil }
+    return (hit.said, mode)
+  }
+
   // MARK: running one
 
   /** Set by main.swift: a mode step that is neither a page nor an app goes to the browser agent. */

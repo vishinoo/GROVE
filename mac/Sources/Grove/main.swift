@@ -654,6 +654,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       runMode(hit.start, hit.mode, said: job.args["goal"] ?? "", reply: reply)
       return
     }
+    /*
+      A mode they have not got, named within a letter or two of one they have,
+      is a misheard word and is said as one. Before this it fell through to the
+      browser agent, which opened a tab for "cold mode", failed, and reported a
+      failure that read as Grove having lost the thread of the sentence.
+    */
+    if job.kind == "agent.start", let miss = MainActor.assumeIsolated({ Modes.nearMiss(job.args["goal"] ?? "") }) {
+      Log.say("mode: no \(miss.said) mode; nearest is \(miss.meant.name)")
+      reply(false, "I haven't got a \(miss.said) mode — did you mean \(miss.meant.name)?", [:])
+      return
+    }
     if job.kind.hasPrefix("agent.") { runAgent(job, reply: reply); return }
     if job.kind == "music.now" {
       Task { @MainActor in
@@ -824,6 +835,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.notch.show("waiting", ["text": result.spoken, "task": result.task, "confirm": result.state == "confirm"], pin: true)
       case "ask", "confirm":
         self.notch.show("done", ["title": result.state == "confirm" ? "Waiting for your yes" : "A question", "text": result.spoken, "ok": true], pin: false, closeAfter: 6)
+      /*
+        A run replaced by a newer one of theirs is housekeeping, not an
+        outcome. No card, nothing said, and nothing sent to the phone: the
+        request that replaced it is the live one and will answer for itself.
+      */
+      case "replaced":
+        break
       case "stopped":
         // Stopping is not a reason to throw away what it had. It was halfway
         // down a recipe when they gave up on it, and saying nothing at that
@@ -860,8 +878,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // from here when they have walked away or it took long enough to look away.
       let late = once.done
       let tellThem = job.fromPhone ? late : (self.away || Date().timeIntervalSince(began) > 20)
-      self.link.news(what: job.fromPhone ? goal : "Asked on the Mac: \(goal)", state: result.state, said: result.spoken, task: result.task,
-                     speak: tellThem && result.state != "stopped")
+      if result.state != "replaced" {
+        self.link.news(what: job.fromPhone ? goal : "Asked on the Mac: \(goal)", state: result.state, said: result.spoken, task: result.task,
+                       speak: tellThem && result.state != "stopped")
+      }
       if !job.fromPhone, result.state == "done" { self.link.heard(goal, replied: result.spoken) }
       answer(result.state != "failed", result.spoken, ["state": result.state, "task": result.task, "detail": result.detail])
     }

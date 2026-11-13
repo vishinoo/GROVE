@@ -3627,20 +3627,79 @@ section('Grove hands over what it should not be doing itself');
  */
 section('Nothing asks the lite model to think');
 {
-  const agent = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
+  /*
+    This check existed before the done-check broke, sat directly on top of the
+    unguarded line, and printed `ok  with none of them unguarded` for every run
+    in between. It excused it on purpose:
+
+        const loose = lines.filter(
+          ([, l]) => !l.includes('lite') && !l.includes('maxOutputTokens')
+        );
+
+    The line that shipped the bug was a whole `generationConfig` dict written
+    out in one go — `"maxOutputTokens": 1200` and `"thinkingConfig"` among the
+    same pair of brackets — so the second exemption, which was there to wave
+    through what looked like ordinary config rather than a model choice, waved
+    through the one line in the file that was actually wrong.
+
+    That is this harness's own worst failure for the fourth time: not a check
+    that breaks, which you see, but one that quietly stops checking and keeps
+    looking green. So there is no exemption now. A line hands that field over
+    only if the model it is going to is known on the spot not to be a lite one,
+    the rule is run against the real bug below, and it reads every Swift file
+    rather than the one that happened to be wrong.
+  */
+  const swiftDir = path.join(ROOT, 'mac/Sources/Grove');
+  const unguarded = (source) => {
+    const lines = source.split('\n');
+    const bad = [];
+    lines.forEach((line, i) => {
+      if (!line.includes('thinkingConfig')) return;
+      const previous = lines.slice(0, i).reverse().find((l) => l.trim() !== '') || '';
+      if (!/lite/.test(line) && !/lite/.test(previous)) bad.push(i + 1);
+    });
+    return bad;
+  };
+
+  const swiftFiles = fs.readdirSync(swiftDir).filter((f) => f.endsWith('.swift'));
+  check(swiftFiles.length > 5, 'the Swift sources are where this expects them', `found ${swiftFiles.length}`);
+  let sites = 0;
+  for (const file of swiftFiles) {
+    const source = fs.readFileSync(path.join(swiftDir, file), 'utf8');
+    if (!source.includes('thinkingConfig')) continue;
+    sites += 1;
+    const bad = unguarded(source);
+    check(
+      bad.length === 0,
+      `${file} never sends thinkingConfig to a lite model`,
+      `unguarded at line(s) ${bad.join(', ')} — the model refuses the whole request, 400, `
+        + 'and the caller reads that as a pass'
+    );
+  }
+  check(sites > 0, 'and it found the field at all', 'a rule that matches nothing is not a rule');
+
+  /*
+    The rule against the line that actually shipped, and against the fix.
+    Without the first of these the scan above could match nothing for ever and
+    keep reporting ok, which is precisely how the version it replaced behaved.
+  */
+  const shipped =
+    '      "generationConfig": ["responseMimeType": "application/json", "maxOutputTokens": 1200, '
+    + '"temperature": 0, "thinkingConfig": ["thinkingBudget": picture == nil ? 0 : 512]],';
   check(
-    /if model\.contains\("lite"\) == false \{ config\["thinkingConfig"\]/.test(agent),
-    'the move call sends thinkingConfig only to a model that has it',
-    'the lite leg is the fallback, so it fails exactly when it is needed'
+    unguarded(`let x = 1\n${shipped}\n`).length === 1,
+    'and the rule catches the line that shipped',
+    'the guard does not fail on the real bug, so it is guarding nothing'
   );
-  // Every other place that names thinkingConfig must be on a model that takes it.
-  const lines = agent.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => l.includes('thinkingConfig'));
-  check(lines.length === 2, 'and there are exactly two places that mention it at all', `found ${lines.length}`);
-  const loose = lines.filter(([, l]) => !l.includes('lite') && !l.includes('maxOutputTokens'));
   check(
-    loose.length === 0,
-    'with none of them unguarded',
-    loose.map(([n, l]) => `${n}: ${l.trim().slice(0, 90)}`).join('\n         ')
+    unguarded('    if model.contains("lite") == false { config["thinkingConfig"] = ["thinkingBudget": 512] }\n').length === 0,
+    'and clears the guarded form',
+    'a rule that fails on the fix is a rule nobody will keep'
+  );
+  check(
+    unguarded(`let x = 1\n${shipped.replace('maxOutputTokens', 'somethingElse')}\n`).length === 1,
+    'and does not excuse it for sitting next to other config',
+    'that exemption is why this check passed while the bug was live'
   );
 }
 
@@ -5182,6 +5241,274 @@ section('A click on a floating panel counts the first time');
     /web = LiveWebView\(frame:/.test(notch),
     'and the panel actually uses it',
     'a class nothing instantiates is a fix that was never applied'
+  );
+}
+
+/* A done is only done if something actually read the page. */
+section('A check that could not run is not a pass');
+{
+  const swiftDir = path.join(ROOT, 'mac/Sources/Grove');
+  const agent = fs.readFileSync(path.join(swiftDir, 'Agent.swift'), 'utf8');
+
+  /*
+    And the three-way verdict. The field above is why the check stopped
+    running; this is why nobody noticed for three releases. `(ok: Bool, why:
+    String)` has no way to say "I did not judge this", so every path that
+    could not reach the model returned `(true, "")` — a pass, logged as a pass,
+    spoken as a pass. The enum makes that state unspellable as the first one.
+  */
+  check(
+    /private enum Verdict \{/.test(agent) &&
+      /case achieved\(String\)/.test(agent) &&
+      /case refused\(String\)/.test(agent) &&
+      /case couldNotRun\(String\)/.test(agent),
+    'a check has three outcomes, not two',
+    'without a third case, "could not run" can only be written down as a pass'
+  );
+  check(
+    /func check\(goal: String[^)]*\) async -> Verdict \{/.test(agent),
+    'and the check returns it',
+    'an enum nothing returns is a fix that was never applied'
+  );
+  check(
+    !/return \(true, ""\)/.test(agent),
+    'and no path returns a bare pass any more',
+    'that tuple is the bug: a pass nothing earned'
+  );
+  check(
+    agent.includes('Log.say("agent: \\(task.id) check \\(verdict.word):'),
+    'the log says which of the three happened',
+    'logging ok/refused collapses the third case back into a pass'
+  );
+  check(
+    /case \.couldNotRun: return "could not run"/.test(agent),
+    'and names it something other than passed',
+    'the whole point is that it cannot be written down as a pass'
+  );
+  check(
+    /if verdict\.proven \{ Routes\.keep/.test(agent),
+    'only a check that read the page teaches a route',
+    'learning from an unverified done teaches Grove the wrong way round a site'
+  );
+  check(
+    /var proven: Bool \{ if case \.achieved = self \{ return true \}/.test(agent),
+    'and proven means achieved, not merely not-refused',
+    'if couldNotRun counts as proven the route is learned from nothing'
+  );
+}
+
+/*
+ * A mode they have not got is said, not browsed for
+ * -------------------------------------------------
+ *
+ * "Start cold mode on the Mac" is one letter from `code`, a mode that exists.
+ * The matcher wants the name in full, so it matched nothing, and the sentence
+ * went to the browser agent as ordinary web work: a tab opened, a few presses,
+ * a failure — which read as Grove having lost the thread of the request rather
+ * than as one misheard word. The list of mode names was the only thing that
+ * could have said so, and it was right there.
+ *
+ * The whole risk is the false catch. "Put the browser in dark mode", "turn on
+ * reader mode" and "full screen mode" are real jobs for the browser and have to
+ * keep reaching it, and whether a rule of this shape fires on a sentence nobody
+ * thought of is not something anybody can tell by reading it. So the matcher is
+ * pure, lives in its own file, and is compiled and run here over both halves.
+ */
+section('A mode they have not got is said, not browsed for');
+laterSection('A mode they have not got is said, not browsed for — run', async () => {
+  const near = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/NearMiss.swift'), 'utf8');
+  const modes = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Modes.swift'), 'utf8');
+  const main = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/main.swift'), 'utf8');
+
+  check(
+    /static func nearMiss\(_ goal: String\) -> \(said: String, meant: Mode\)\?/.test(modes) &&
+      /NearMiss\.mode\(in: goal, names: names\)/.test(modes),
+    'the mode list is what a near miss is measured against',
+    'measured against anything else it is guessing at names they never chose'
+  );
+  check(
+    /if job\.kind == "agent\.start", let miss = MainActor\.assumeIsolated\(\{ Modes\.nearMiss/.test(main),
+    'and it is asked before the goal reaches the browser',
+    'after the browser has it, the tab is already open and the answer is a failure'
+  );
+  check(
+    main.indexOf('Modes.nearMiss') > main.indexOf('Modes.inGoal'),
+    'and only after a real mode has had its chance',
+    'a near miss that runs first would steal a name they actually have'
+  );
+
+  const swiftc = cp.spawnSync('which', ['swiftc'], { encoding: 'utf8' }).status === 0;
+  if (!swiftc) {
+    check(false, 'the matcher itself could not be run: no swiftc on this machine',
+      'the source checks above passed; what a sentence actually matches was NOT tested');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-nearmiss-'));
+  try {
+    fs.copyFileSync(path.join(ROOT, 'mac/Sources/Grove/NearMiss.swift'), path.join(dir, 'NearMiss.swift'));
+    // Their real modes, as the log has them. Then: the sentence, and the name
+    // it must offer back ("-" for "leave this alone, it is not about a mode").
+    const table = [
+      // The one that shipped, and its neighbours.
+      ['Start cold mode on the Mac', 'code'],
+      ['start coad mode', 'code'],
+      ['end cold mode on the Mac', 'code'],
+      ['turn on studdy mode', 'Study'],
+      ['switch to stud mode', 'Study'],
+      // A name they actually have is a hit, not a miss: Modes handles it.
+      ['Start code mode on the Mac', '-'],
+      ['Start study mode on the Mac', '-'],
+      ['end code mode', '-'],
+      // Real browser work that happens to contain the word. These are the ones
+      // that matter: catching any of them breaks a job somebody asked for.
+      ['put the browser in dark mode', '-'],
+      ['turn on reader mode', '-'],
+      ['turn on full screen mode', '-'],
+      ['switch to light mode', '-'],
+      ['turn on incognito mode', '-'],
+      ['start airplane mode', '-'],
+      ['put it in focus mode', '-'],
+      ['turn on do not disturb mode', '-'],
+      /*
+        Nothing is being asked for. The first two of these pass whatever the
+        verb rule does — one names no mode-ish word, the other names a real
+        mode — so they prove nothing about it. The last two are the ones that
+        do: a near miss by distance, in a sentence that asks for no mode at
+        all. Without the verb requirement both are hijacked, and a plain
+        search turns into "did you mean code?".
+      */
+      ['the video is in full screen mode', '-'],
+      ['what does code mode do', '-'],
+      ['look up node mode in the docs', '-'],
+      ['search for cold mode keyboards', '-'],
+      // Nothing about modes at all.
+      ['play wordle', '-'],
+      ['order me a burrito on uber eats', '-'],
+      ['Pull up the stock watchlist in Chrome', '-'],
+    ];
+    fs.writeFileSync(path.join(dir, 'main.swift'),
+      'let names = ["code", "Study"]\n' +
+      'let table: [(String, String)] = [\n' +
+      table.map(([said, want]) => `  (${JSON.stringify(said)}, ${JSON.stringify(want)}),`).join('\n') +
+      '\n]\nfor (said, want) in table {\n' +
+      '  let got = NearMiss.mode(in: said, names: names)?.meant ?? "-"\n' +
+      '  print("\\(got == want ? "ok" : "NO")\\t\\(said)\\t\\(got)\\t\\(want)")\n' +
+      '}\n' +
+      'print("edits\\t\\(NearMiss.edits("cold", "code"))\\t\\(NearMiss.edits("dark", "code"))\\t\\(NearMiss.edits("code", "code"))")\n');
+    const built = cp.spawnSync('swiftc', ['-O', '-o', path.join(dir, 'run'),
+      path.join(dir, 'NearMiss.swift'), path.join(dir, 'main.swift')], { encoding: 'utf8' });
+    if (built.status !== 0) {
+      check(false, 'the matcher compiles', (built.stderr || '').split('\n').slice(0, 4).join('\n         '));
+      return;
+    }
+    const ran = cp.spawnSync(path.join(dir, 'run'), { encoding: 'utf8' });
+    const lines = (ran.stdout || '').trim().split('\n');
+    const rows = lines.filter((l) => !l.startsWith('edits'));
+    check(rows.length === table.length, 'every sentence was actually judged',
+      `${rows.length} of ${table.length} came back`);
+
+    const caught = rows.filter((l) => table.find(([s]) => l.includes(s))?.[1] !== '-');
+    const left = rows.filter((l) => table.find(([s]) => l.includes(s))?.[1] === '-');
+    const bad = (set) => set.filter((l) => l.startsWith('NO'))
+      .map((l) => { const [, said, got, want] = l.split('\t'); return `"${said}" offered ${got}, wanted ${want}`; });
+
+    check(bad(caught).length === 0, 'a mode named within a letter or two is offered back',
+      bad(caught).join('\n         '));
+    check(bad(left).length === 0, 'and nothing else is touched',
+      bad(left).join('\n         ') + '\n         a false catch breaks a job they actually asked for');
+
+    const [, cold, dark, same] = (lines.find((l) => l.startsWith('edits')) || '').split('\t');
+    // Two, not one: the l becomes a d and the d becomes an e. Asserting one
+    // here is what proved the first slack rule too strict to catch its own case.
+    check(cold === '2' && dark === '4' && same === '0', 'the distance is the distance',
+      `cold/code=${cold} dark/code=${dark} code/code=${same}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/*
+ * A newer request is not a stop
+ * -----------------------------
+ *
+ * `current` moves for two reasons and the run that ends by it cannot tell them
+ * apart from the number: they stopped it, or their own newer request replaced
+ * it. Both came back "Stopped.", and because a line written in code goes
+ * through `Say.line` to be worded, a piece of housekeeping was handed to a
+ * model and came back as a sentence with a question on the end.
+ *
+ * From the log, half a second apart:
+ *
+ *     19:46:36.237  agent: start f7aac648 Play Krillion and wait at the prompt
+ *     19:46:36.779  said: Krillion's paused for you. Want me to put on
+ *                         something else, or are we throwing in the towel?
+ *
+ * Before the new run had done anything, Grove announced it had stopped the
+ * thing it was being asked to play and offered to do something else. Three
+ * sentences in the log have that shape, all of them Krillion, which is the
+ * game he has said twice now that Grove is bad at.
+ */
+section('A newer request of theirs is not a stop');
+{
+  const agent = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
+  const main = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/main.swift'), 'utf8');
+
+  check(
+    /private var stoppedAt = -1/.test(agent) && /stoppedAt = current/.test(agent),
+    'a stop records the generation it moved to',
+    'without it the two reasons the generation moves are the same number'
+  );
+  check(
+    (agent.match(/stoppedAt = current/g) || []).length === 1 &&
+      between(agent, 'func stop() {', '}', { max: 800 })?.includes('stoppedAt = current') === true,
+    'and only a real stop records it',
+    'anything else setting it would make every supersede look like a stop'
+  );
+  check(
+    /private func overtaken\(_ task: Task, _ mine: Int\) -> AgentResult \{/.test(agent) &&
+      /if stoppedAt > mine \{ return AgentResult\(state: "stopped"/.test(agent),
+    'a run whose generation moved asks which of the two it was',
+    'the whole bug is that it never asked'
+  );
+  // One place builds that result, so the distinction cannot be drawn in one
+  // branch of the loop and missed in another — it was missed in three.
+  check(
+    (agent.match(/state: "stopped", spoken: "Stopped\."/g) || []).length === 1,
+    'and exactly one place writes the stopped result',
+    'three sites each deciding this is three chances to get it wrong'
+  );
+  check(
+    (agent.match(/return overtaken\(task, mine\)/g) || []).length === 3,
+    'all three places where a generation is checked go through it',
+    'the one that does not is the one that still announces a stop'
+  );
+
+  /*
+    The heart of it. `plain` is what sends a line to `Say.line` to be worded,
+    and wording is what turned "Stopped." into an offer with a question. A
+    replaced run must never be worded, so it must never be plain.
+  */
+  const replaced = between(agent, 'Log.say("agent: \\(task.id) replaced by a newer run")', '\n  }', { max: 400 });
+  check(replaced !== null, 'the replaced result is where this expects it', 'the slice found no end landmark');
+  check(
+    replaced !== null && /state: "replaced"/.test(replaced) && !/plain: true/.test(replaced),
+    'a replaced run is never handed to the model to be worded',
+    'wording is what put a question on the end of a piece of housekeeping'
+  );
+  check(
+    /case "replaced":\s*\n\s*break/.test(main),
+    'and shows no card',
+    'a card for it says something happened when nothing they asked for did'
+  );
+  check(
+    /if result\.state != "replaced" \{\s*\n\s*self\.link\.news\(/.test(main),
+    'and tells the phone nothing about it',
+    'the phone is what talks to the glasses, so news is a thing said out loud'
+  );
+  check(
+    main.indexOf('case "replaced":') < main.indexOf('case "stopped":'),
+    'and is answered before the stopped branch',
+    'falling into stopped is how it was being reported in the first place'
   );
 }
 

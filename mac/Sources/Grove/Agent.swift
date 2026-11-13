@@ -169,10 +169,32 @@ final class Agent {
   /** What just happened on this Mac (Recent.swift), so a task can carry on from the last one. */
   var recent = ""
 
+  /*
+    The generation an explicit stop moved us to.
+
+    `current` moves for two different reasons and the run that ends by it
+    cannot tell them apart from the number alone: they stopped it, or a newer
+    request replaced it. Both used to come back "Stopped.", and because that
+    line is written in code it went through `Say.line` to be worded — which
+    turned a piece of housekeeping into a sentence with a question on the end.
+
+    Measured, from the log: "Play Krillion and wait at the prompt" at
+    19:46:36.237, and at 19:46:36.779 — half a second later, before the new run
+    had done anything at all — "Krillion's paused for you. Want me to put on
+    something else, or are we throwing in the towel?" Asked to play, Grove
+    announced it had stopped, and offered to do something else instead.
+
+    A stop sets this to the generation it moved to, so a run ending at a higher
+    number than its own knows it was stopped; one ending at a number the stop
+    never reached knows it was merely replaced, and says nothing.
+  */
+  private var stoppedAt = -1
+
   /** "Stop", from the notch's button, the Mac's mic or the phone. */
   func stop() {
     Log.say("agent: stop")
     current += 1
+    stoppedAt = current
     tasks.removeAll()
     // Down to the mouse and the keyboard, not just to the loop. A step can be
     // most of a minute long and one of them waits for a gap in their typing;
@@ -468,6 +490,17 @@ final class Agent {
     return result
   }
 
+  /**
+    How a run ends when its generation has moved on. Theirs is a stop; anybody
+    else's is a newer run of their own, which is not news and must never be
+    worded — `plain` is false so no model turns it into an offer.
+  */
+  private func overtaken(_ task: Task, _ mine: Int) -> AgentResult {
+    if stoppedAt > mine { return AgentResult(state: "stopped", spoken: "Stopped.", plain: true, task: task.id) }
+    Log.say("agent: \(task.id) replaced by a newer run")
+    return AgentResult(state: "replaced", spoken: "Carrying on with the newer one.", task: task.id)
+  }
+
   private func steps(_ task: Task) async -> AgentResult {
     task.live = true
     defer { task.live = false }
@@ -476,7 +509,7 @@ final class Agent {
     Browser.acting = true
     let mine = current
     for _ in 0..<60 where running { try? await _Concurrency.Task.sleep(nanoseconds: 250_000_000) }
-    guard mine == current else { return AgentResult(state: "stopped", spoken: "Stopped.", plain: true, task: task.id) }
+    guard mine == current else { return overtaken(task, mine) }
     live += 1
     defer { live -= 1; if !task.tab.isEmpty { lastTab = task.tab } }
     let started = Date()
@@ -484,7 +517,7 @@ final class Agent {
     Log.say("agent: \(task.id) chrome ready")
 
     while Date().timeIntervalSince(started) < (task.game ? Agent.gameBudget : task.budget) {
-      if mine != current { return AgentResult(state: "stopped", spoken: "Stopped.", plain: true, task: task.id) }
+      if mine != current { return overtaken(task, mine) }
       guard task.steps < (task.game ? Agent.gameSteps : Agent.maxSteps) else {
         return AgentResult(state: "failed", spoken: "That took more steps than it should have, so I've stopped where it is. Tell me what to do next and I'll carry on from there.", plain: true, task: task.id)
       }
@@ -617,7 +650,7 @@ final class Agent {
         }
       }
       // Stop pressed while the model was thinking: the move it came back with is not made.
-      if mine != current { return AgentResult(state: "stopped", spoken: "Stopped.", plain: true, task: task.id) }
+      if mine != current { return overtaken(task, mine) }
       /*
         They said something while this move was being decided, so it was
         decided without knowing it. Dropped, and the next one is made with
@@ -951,8 +984,8 @@ final class Agent {
         // the words alone let "added to your cart" through with nothing in it.
         let needsEyes = !task.desk.isEmpty || page.visual || !page.board.isEmpty || !page.chess.isEmpty || task.approved != nil
         let verdict = await Agent.check(goal: task.goal, claim: claim, history: task.history, page: page, picture: needsEyes ? await Agent.picture(app: task.desk) : nil)
-        Log.say("agent: \(task.id) check \(verdict.ok ? "passed" : "refused"): \(verdict.why.prefix(120))")
-        if verdict.ok { Routes.keep(goal: task.goal, steps: task.trail) }
+        Log.say("agent: \(task.id) check \(verdict.word): \(verdict.why.prefix(120))")
+        if verdict.proven { Routes.keep(goal: task.goal, steps: task.trail) }
         if !verdict.ok {
           task.checks += 1
           if task.checks >= 3 {
@@ -1140,13 +1173,46 @@ final class Agent {
   }
 
   /** Whether the page really shows the goal reached, judged by a reader that did not do the work. */
-  private static func check(goal: String, claim: String, history: [String], page: Browser.Page, picture: Data?) async -> (ok: Bool, why: String) {
+  /**
+    What a check came back with. Three cases rather than two, because the third
+    one has now shipped three times wearing the first one's clothes: a check
+    that could not run returned `(true, "")`, and was logged, spoken and
+    believed as a pass. `couldNotRun` still lets the done through — a dead
+    network must not strand a job that worked — but it cannot be *written down*
+    as a pass, and it never teaches a route.
+  */
+  private enum Verdict {
+    case achieved(String)
+    case refused(String)
+    case couldNotRun(String)
+
+    /** A check that could not run is not a refusal: the done stands as it did before there was one. */
+    var ok: Bool { if case .refused = self { return false }; return true }
+    /** Only a check that actually read the page is evidence worth learning from. */
+    var proven: Bool { if case .achieved = self { return true }; return false }
+    var why: String {
+      switch self {
+      case .achieved(let s), .refused(let s), .couldNotRun(let s): return s
+      }
+    }
+    var word: String {
+      switch self {
+      case .achieved: return "passed"
+      case .refused: return "refused"
+      case .couldNotRun: return "could not run"
+      }
+    }
+  }
+
+  private static func check(goal: String, claim: String, history: [String], page: Browser.Page, picture: Data?) async -> Verdict {
     let info = Bundle.main.infoDictionary ?? [:]
+    // Reading words is the light model's job; a picture is worth the stronger one.
+    let model = picture == nil ? "gemini-flash-lite-latest" : "gemini-flash-latest"
     guard let key = info["GroveGeminiKey"] as? String, !key.isEmpty,
           // Reading words is the light model's job and takes it a second; a picture
           // is the one thing worth the stronger one. The check sits between the
           // job being done and the phone hearing so, with the working sound on.
-          let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(picture == nil ? "gemini-flash-lite-latest" : "gemini-flash-latest"):generateContent") else { return (true, "") }
+          let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else { return .couldNotRun("no model key") }
     let system = """
     You check another assistant's work in a web browser before the person is told it is finished. Judge only from the page as it is now (and the picture, when there is one) against what the person asked for, read the way they meant it: "play" a game means actually playing it — keep going until it is over or they would be satisfied, not a few moves; "correctly" means correct; "find" means it is on the screen; "order" or "send" means it reached the step they asked for. A claim is not evidence. If the page does not clearly show it, it is not achieved.
     A yes they gave and a button that was pressed are not proof it happened. For a cart, an order or a send, look for the evidence: the cart count going up, an "added" message, the item in the basket, the order number, the sent message. No evidence means not achieved, with what to check.
@@ -1159,19 +1225,42 @@ final class Agent {
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
     let parts: [[String: Any]] = [["text": prompt]] + (picture.map { [["inlineData": ["mimeType": "image/jpeg", "data": $0.base64EncodedString()]]] } ?? [])
+    /*
+      `thinkingConfig` is never sent to a lite model. It does not ignore the
+      field — it refuses the whole request, 400 INVALID_ARGUMENT, before
+      reading a word of the page. Measured against the live API: the same body
+      with this one field removed comes back 200.
+
+      That is what made every text-only done a rubber stamp. The check fell to
+      the `guard` below, returned a pass it had never made, and the log said
+      `check passed:` with nothing after the colon — seven of them, against a
+      single refusal in two thousand lines. Google Finance's front page was
+      accepted as "pull up the stock", and a mode that played no music was
+      accepted as finished.
+
+      Third time in this codebase (the agent's fallback leg, then here), which
+      is why `npm run verify` reads the Swift for it rather than trusting this
+      comment.
+    */
+    var config: [String: Any] = ["responseMimeType": "application/json", "maxOutputTokens": 1200, "temperature": 0]
+    if model.contains("lite") == false { config["thinkingConfig"] = ["thinkingBudget": 512] }
     let body: [String: Any] = [
       "systemInstruction": ["parts": [["text": system]]],
       "contents": [["role": "user", "parts": parts]],
-      "generationConfig": ["responseMimeType": "application/json", "maxOutputTokens": 1200, "temperature": 0, "thinkingConfig": ["thinkingBudget": picture == nil ? 0 : 512]],
+      "generationConfig": config,
     ]
     request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-    // A check that could not run is not a refusal: the move stands as it did before there was one.
-    guard let (data, response) = await within(20, request), (response as? HTTPURLResponse)?.statusCode == 200,
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    guard let (data, response) = await within(20, request) else { return .couldNotRun("no answer in 20s") }
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard code == 200 else { return .couldNotRun("HTTP \(code) from \(model)") }
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let content = (root["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any],
           let raw = (content["parts"] as? [[String: Any]])?.compactMap({ $0["text"] as? String }).last,
-          let obj = Thinking.parsed(raw) else { return (true, "") }
-    return ((obj["achieved"] as? Bool) ?? true, (obj["why"] as? String) ?? "")
+          let obj = Thinking.parsed(raw) else { return .couldNotRun("unreadable reply from \(model)") }
+    // A reply with no verdict in it has not judged anything either.
+    guard let achieved = obj["achieved"] as? Bool else { return .couldNotRun("no verdict from \(model)") }
+    let why = (obj["why"] as? String) ?? ""
+    return achieved ? .achieved(why) : .refused(why)
   }
 
   /** The line for a press held in an app: what it will do, in the model's words if it gave any. */
