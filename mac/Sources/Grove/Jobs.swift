@@ -24,6 +24,7 @@ enum Jobs {
     case "music.previous": return "Previous song"
     case "open.url": return "Opening \(job.args["url"] ?? "a link")"
     case "open.app": return "Opening \(job.args["app"] ?? "an app")"
+    case "tabs.close": return "Closing my tabs"
     default: return "Working on it"
     }
   }
@@ -49,7 +50,27 @@ enum Jobs {
     case "volume.down": Music.volume(by: -12, done: done)
     case "open.url": openURL(job.args["url"] ?? "", done: done)
     case "open.app": openApp(job.args["app"] ?? "", done: done)
+    case "tabs.close": closeOwnTabs(done: done)
     default: done(false, "Your Mac can't do that yet.")
+    }
+  }
+
+  /**
+    Grove's own tabs, and only ever Grove's own.
+
+    Says how many went, because a tidy-up that reports nothing is one you do
+    twice — and says plainly when there were none rather than claiming to
+    have closed something.
+  */
+  private static func closeOwnTabs(done: @escaping (Bool, String) -> Void) {
+    Task { @MainActor in
+      let went = await Browser.closeMine()
+      done(
+        true,
+        went == 0
+          ? "I haven't got any tabs open on your Mac."
+          : "Closed \(went) tab\(went == 1 ? "" : "s") I'd left open."
+      )
     }
   }
 

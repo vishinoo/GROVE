@@ -178,8 +178,16 @@ const BARE_YES =
  *
  * Address forms are allowed in front of it, because people say "please" and
  * "hey Grove" and mean the imperative that follows.
+ *
+ * The tidying verbs at the end — close, shut, tidy, clean up, get rid of —
+ * are there because `mac.tabs` advertises "close your tabs" and the gate
+ * could not reach it: the whole sentence was refused, so no ability could
+ * run for it at all. Found by `npm run verify` the moment the ability named
+ * those phrases, which is exactly what that check is for. They are safe to
+ * add for the usual reason: everything irreversible they can reach stops for
+ * a press of its own.
  */
-const VERBS = String.raw`make|create|build|draft|write|plan|book|schedule|send|order|buy|find|check|update|add|put|move|cancel|remind|track|log|sync|generate|prepare|set up|play|read|brief|tell me about|email|text|message|call|switch to|switch into|go into|turn on|turn off|open|handle|push|reschedule|delay|shift|dim|start|stop|queue|skip|pause|resume|let .{2,20} know|give me|reply|respond|answer|forward|let'?s go|take me|drive me|directions|navigate|which way|delete|remove|take|summari[sz]e|catch me up|recap|digest|remember|note|jot|keep in mind|don'?t let me forget|tick|mark|ring|dial|complete|finished|get me|order|uber|book me|share|capture|focus(?: on)?|jot|forget|set|talk me out of`;
+const VERBS = String.raw`make|create|build|draft|write|plan|book|schedule|send|order|buy|find|check|update|add|put|move|cancel|remind|track|log|sync|generate|prepare|set up|play|read|brief|tell me about|email|text|message|call|switch to|switch into|go into|turn on|turn off|open|handle|push|reschedule|delay|shift|dim|start|stop|queue|skip|pause|resume|let .{2,20} know|give me|reply|respond|answer|forward|let'?s go|take me|drive me|directions|navigate|which way|delete|remove|take|summari[sz]e|catch me up|recap|digest|remember|note|jot|keep in mind|don'?t let me forget|tick|mark|ring|dial|complete|finished|get me|order|uber|book me|share|capture|focus(?: on)?|jot|forget|set|talk me out of|close|shut|tidy(?: up)?|clean up|get rid of`;
 
 /** "hey Grove, please …" — anything that can precede an instruction. */
 /**

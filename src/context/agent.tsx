@@ -1263,6 +1263,35 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     const ability = reply.ability;
     if (!ability) return;
 
+    /*
+      One sentence never does the same thing twice.
+
+      A step is replayed as their own words, and the model quotes the whole
+      sentence far more often than it quotes the part that asked for the
+      step — so the replay proposes the first action again. plan.ts narrows
+      the quote, which fixes nearly all of it; this is the half that cannot
+      be got wrong, because it compares what the action *is* rather than how
+      it was worded.
+
+      Measured: "put gym at 7 and lunch at 12 and a study block at 3" put gym
+      in the calendar, then put gym in the calendar again, and never reached
+      lunch or the study block. A second identical event at the same time is
+      the worst shape this can take — it reads as Grove having a fit, and it
+      has to be deleted by hand.
+
+      Skipped rather than failed, so the rest of the sentence still runs: the
+      step did not go wrong, it had already happened.
+    */
+    const mark = plan.signature(ability.id, reply.args);
+    if (replaying && plan.alreadyDone(queue.current, mark)) {
+      console.log('[grove:plan] already done this sentence —', mark);
+      running.current = false;
+      setState((current) => (current === 'working' ? restingState() : current));
+      await carryOn(true);
+      return;
+    }
+    if (queue.current) queue.current = plan.record(queue.current, mark);
+
     // The reply is already being spoken; the run happens behind it. The flag
     // is what stops the end of that speech from reporting the turn as over.
     running.current = true;

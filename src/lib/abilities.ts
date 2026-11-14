@@ -3567,6 +3567,46 @@ const MAC_OPEN: Ability = {
 };
 
 /**
+ * Tidying up after itself on the Mac.
+ *
+ * A job that goes somewhere opens a tab, and when the tab *is* the job — a
+ * video, a recipe, a doc — leaves it, which is right. Nine jobs later there
+ * are nine of them and not one was opened by them. The Mac caps and reuses
+ * its own tabs now (`Browser.mine`), which stops the pile building; this is
+ * for the moment somebody looks at the pile already there and says so, from
+ * the glasses, where there is no mouse.
+ *
+ * It closes **only tabs Grove opened**, by id, which is the whole reason it
+ * is a job of its own rather than a browser task: asked through `mac.use`,
+ * the model opens a tab, reads the page and hunts for an X — measured, with
+ * the real declarations, as `mac_use` with the goal "Close the tabs you
+ * opened in the browser", which is tab-closing that begins by opening a tab.
+ *
+ * No confirmation: nothing is spent, nothing of theirs is touched, and a tab
+ * Grove opened is one it can open again.
+ */
+const MAC_TABS: Ability = {
+  id: 'mac.tabs',
+  name: 'Close the tabs on your Mac',
+  what: 'Closes the browser tabs Grove itself opened on their Mac, and only those — never a tab they opened. For "close your tabs", "close the tabs you opened", "tidy up those tabs".',
+  where: 'device',
+  wired: true,
+  needs: [],
+  args: {},
+  examples: [
+    'close your tabs',
+    'close the tabs you opened',
+    'tidy up those tabs on my mac',
+    'get rid of the tabs you left open',
+  ],
+  run: async () => {
+    const result = await macJob('tabs.close', {});
+    if (result.ok) noteMacWork({ what: 'closed its own tabs', state: 'done', said: result.spoken });
+    return { ok: result.ok, spoken: result.spoken };
+  },
+};
+
+/**
  * What is in front of them on the Mac, read aloud.
  *
  * "Read me this" from the glasses, about whatever they are looking at on the
@@ -4530,6 +4570,7 @@ export const ABILITIES: Ability[] = [
   MAC_USE,
   MAC_MUSIC,
   MAC_OPEN,
+  MAC_TABS,
   MAC_READ,
   READING,
   MAC_NOTE,

@@ -1131,6 +1131,113 @@ model, which invents names. Texts are left in your own voice.
   Memory screen, with the address on the confirmation card every time, which
   is what makes going stale survivable.
 
+## A step is replayed, so its words had better be its own
+
+*"Put gym at 7 and lunch at 12 and a study block at 3 in my calendar."* Grove
+put gym in the calendar, put gym in the calendar again, and never reached
+lunch or the study block. From the outside: **it created a ton of events at
+that time**, and the half that was actually asked for silently missing.
+
+The model was not the problem, again. Measured against the live model with the
+real declarations, that sentence comes back as three correct `calendar.add`
+calls, correctly split — gym/7, lunch/12, study/3. What it gets wrong is the
+one field this file told it to fill: `asked`, declared as *"the words from
+their own sentence that asked for this one"*, comes back as **the whole
+sentence, on all three**.
+
+A step is replayed as its own words — which is the right design, and the whole
+of `plan.ts` explains why — so a step quoting the whole sentence is the whole
+sentence said again. The turn does the **first** thing a second time, and the
+quote-based deduplication then collapses the real remaining steps into one,
+because they all quote the same thing. One sentence asking for three events
+made two of the first and none of the rest.
+
+**The arguments are the half the model gets right**, so the words are found
+from them. `wordsFor` cuts the sentence into clauses and takes the one whose
+words overlap this call's own arguments — whole words, never substrings. The
+quote the model wrote is used only as the fallback.
+
+**And it may decline to narrow.** Cutting a sentence can cut something out of
+it, and the thing least able to survive that is a message: *"text Priya I'm
+three minutes late and I'll bring the deck"* splits at "and", and either half
+is a text nobody wrote. So a call carrying prose — any argument longer than
+four words — keeps the whole sentence, and so does one whose arguments match
+no clause, and so does a clause of one word, which is a fragment rather than a
+request. The asymmetry is the point: **a step left too wide repeats an action,
+which the next rule catches; a step narrowed wrongly says words nobody said,
+which nothing downstream can.**
+
+**An action is what it does, not how it was quoted.** `signature` is the
+guarantee behind the narrowing: ability plus arguments, with the quote left
+out, and `confirmed` with it — so a call and its confirmed re-run are one
+action, and two calls the model quoted differently are one action. Nothing a
+sentence has already done can be done again by one of its own steps. Anything
+genuinely asked for twice differs in its arguments: "gym at 7 and gym at 9" is
+two events and stays two.
+
+Measured end to end through the real `planFrom` against the live model:
+
+| said | before | after |
+|---|---|---|
+| gym 7 / lunch 12 / study 3 | gym, gym | gym, lunch, study |
+| classes Mon 9, Tue 11, Thu 2 | class Monday, class Monday | Monday, Tuesday, Thursday |
+| "stop playing krillion and pause my music" | both | both |
+| "text Priya I'm late and I'll bring the deck" | one whole message | one whole message |
+
+The elliptical steps work because the sentence they came from is still in the
+history: replayed on its own, "tuesday at 11" comes back as a class on
+Tuesday, which is the same thing that makes "at 5" an answer to a question
+`ask_back` asked.
+
+**It was never only the calendar.** The same shape is all over the Mac log —
+*"Pause the video on YouTube and open Google Docs"* started twice, seventeen
+seconds apart, with the whole sentence as the goal both times, and so did
+*"Play the Iron Man clip…"*. A sentence that asks for two things on the Mac
+started the first of them twice and never did the second, which is most of
+what "it said working and was pumping out hella videos" looked like.
+
+## Tabs Grove opened are Grove's to tidy
+
+A job that goes somewhere opens a tab, and when the tab **is** the job — a
+video, a recipe, a doc — leaves it open, which is right. Nine jobs later there
+are nine of them, several still playing, and **not one of them is a tab they
+opened**. In the log the tab count read at the start of each job walks up on
+its own: four, five, six.
+
+- **A task takes Grove's own tab on that site rather than a second one.**
+  `Browser.mine` is the list, by id, so this can never reach one of theirs.
+  "Play a different video" on a site Grove already has open is the same tab,
+  which is what somebody means by it.
+- **Past a handful, the oldest of Grove's own goes.** Three, because a job
+  legitimately leaves things open and two of those plus the one being worked
+  in is the most anyone has asked for at once. The fourth is the pile starting.
+- **A tab closed with its job leaves the list.** A dead id in the list is a
+  tab the cap thinks it still has.
+
+**And "close your tabs" is decided in code.** Handed to the model it comes
+back — measured, with the real declarations — as `mac_use` with the goal
+"Close the tabs you opened in the browser": a tab-closing job that begins by
+opening a tab. Grove knows which tabs are its own, by id, so this is
+`Tabs.asksToClose` and a job, the same trade as `cancelling` in closing.ts.
+
+**The whole risk is the false catch, and it points one way: their tabs are
+theirs.** *"Close my tabs"* is a different request and is refused here, left
+to go wherever it went before. A question is never a command, asking for a new
+tab is not asking for one to go, and the verb has to be next to the tabs
+rather than somewhere else in the sentence — *"clear the calendar and tell me
+which tabs are open"* has both words and asks for neither. `npm run verify`
+compiles the matcher and runs twenty-five sentences through it, nine that must
+close and sixteen that must be left alone.
+
+`mac.tabs` is the phone's half, because from the glasses there is no mouse.
+No confirmation: nothing is spent, nothing of theirs is touched, and a tab
+Grove opened is one it can open again. **The gate could not reach it** —
+"close", "shut", "tidy up", "clean up" and "get rid of" were not verbs
+`detectActIntent` knew, so the whole sentence was refused and no ability could
+run for it at all. Found by the harness the moment the ability advertised
+those phrases — the same way "to do list" was found — which is exactly what
+that check is for.
+
 ## Reading an email, and whose name is on it
 
 Two complaints with one shape behind them, both about mail: Grove took for

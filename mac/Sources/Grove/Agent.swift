@@ -768,12 +768,22 @@ final class Agent {
           task.tab = page.tabs[i].ref
           Browser.tab = page.tabs[i].ref
         }
+        // A tab of Grove's own already on this site, rather than a second one
+        // beside it. Nine videos left nine tabs playing, and none of them was
+        // ever his. Only Grove's: see `Browser.mine`.
+        if task.tab.isEmpty, let kept = await Browser.ownTab(for: url) {
+          task.tab = kept
+          Browser.tab = kept
+          task.opened = true
+          task.history.append("Took the tab Grove already had on \(Lessons.site(url))")
+        }
         if task.tab.isEmpty {
           await Browser.newTab()
           task.tab = Browser.tab
           task.opened = true
         }
         await Browser.go(url)
+        if task.opened { await Browser.claim(task.tab, site: Lessons.site(url)) }
         task.history.append("Went to \(url)")
       case "message":
         // Already working in the app by hand: handing off again would come
@@ -1001,6 +1011,7 @@ final class Agent {
         // opened, never one of theirs.
         if (move["close"] as? Bool) == true, task.opened {
           _ = await Browser.run("tell application \"Google Chrome\" to close \(task.tab)")
+          Browser.mine.removeAll { $0.ref == task.tab }
           task.tab = ""
         } else if !task.tab.isEmpty, task.desk.isEmpty {
           /*
@@ -1724,6 +1735,73 @@ enum Browser {
     back to a tab in a window that can.
   */
   nonisolated(unsafe) static var ownWindow = ""
+
+  /**
+    The tabs Grove opened, oldest first, with the site each is on.
+
+    Every task that goes somewhere used to open a tab and leave it. Nine
+    requests for a video is nine tabs, several of them still playing, and the
+    pile is Grove's — he never opened one of them. In the log, the tab count
+    read at the start of each job walks up on its own: four, five, six.
+
+    Two things come out of keeping the list. A new task going to a site Grove
+    already has a tab on takes **that** tab rather than adding a second, which
+    is the whole of "a second YouTube"; and past a handful, the oldest of
+    Grove's own tabs is closed to make room.
+
+    Only ever Grove's own. A tab they opened is theirs, is not in this list,
+    and is never closed or navigated by the tidying — the model may still take
+    one deliberately with `tab`, which is a different thing.
+  */
+  nonisolated(unsafe) static var mine: [(ref: String, site: String)] = []
+
+  /**
+    How many of its own tabs Grove keeps.
+
+    Three, because a job legitimately leaves things open — a video, a doc, an
+    order — and two of those plus the one being worked in is the most anybody
+    has asked for at once. The fourth is the pile starting.
+  */
+  static let keepTabs = 3
+
+  /** Grove's own tab on this site, if it still exists. */
+  static func ownTab(for url: String) async -> String? {
+    let here = Lessons.site(url)
+    guard !here.isEmpty else { return nil }
+    for kept in mine.reversed() where kept.site == here {
+      if await alive(kept.ref) { return kept.ref }
+    }
+    return nil
+  }
+
+  /** Closes every tab Grove opened and still has, and says how many went. */
+  static func closeMine() async -> Int {
+    let held = mine
+    mine = []
+    var went = 0
+    for kept in held {
+      guard await alive(kept.ref) else { continue }
+      if await run("tell application \"Google Chrome\" to close \(kept.ref)").0 { went += 1 }
+    }
+    if went > 0 { Log.say("agent: closed \(went) of Grove's own tabs") }
+    return went
+  }
+
+  /** Records a tab as Grove's, and closes the oldest of its own past the cap. */
+  static func claim(_ ref: String, site: String) async {
+    mine.removeAll { $0.ref == ref }
+    mine.append((ref: ref, site: site))
+    var live: [(ref: String, site: String)] = []
+    for kept in mine {
+      if await alive(kept.ref) { live.append(kept) }
+    }
+    mine = live
+    while mine.count > keepTabs {
+      let oldest = mine.removeFirst()
+      Log.say("agent: closing an old tab of Grove's own on \(oldest.site)")
+      _ = await run("tell application \"Google Chrome\" to close \(oldest.ref)")
+    }
+  }
 
   static func newTab() async {
     // Made with the screen borrowed: a new Chrome window arrives in front,

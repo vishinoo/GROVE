@@ -1609,13 +1609,25 @@ section('The rest of what they asked for');
     'a step with no quote from their sentence is dropped'
   );
 
+  // Twelve different things, so the cap is what stops it and not the
+  // deduplication below.
   const many = plan.planFrom(
-    Array.from({ length: 12 }, (_, i) => ({ name: 'mac_use', args: { asked: `thing ${i}`, goal: 'x' } })),
+    Array.from({ length: 12 }, (_, i) => ({ name: 'mac_use', args: { asked: `thing ${i}`, goal: `thing ${i}` } })),
     ALL, idFor
   );
   check(
     many !== null && many.steps.length === plan.MOST_STEPS && plan.MOST_STEPS <= 4,
     `a model having an afternoon is capped at ${plan.MOST_STEPS} steps`
+  );
+  // And twelve goes at the same thing is one thing, whatever it quoted.
+  const over = plan.planFrom(
+    Array.from({ length: 12 }, (_, i) => ({ name: 'mac_use', args: { asked: `thing ${i}`, goal: 'x' } })),
+    ALL, idFor
+  );
+  check(
+    over !== null && over.steps.length === 1,
+    'twelve calls that do the same thing are one step, however they were quoted',
+    'this is the shape the duplicate calendar events arrived in'
   );
 
   const twice = plan.planFrom([
@@ -5658,6 +5670,290 @@ laterSection('An email asked for is read, and a platform is not a person', async
     );
   } finally {
     Object.assign(google, keep);
+  }
+});
+
+/**
+ * One sentence, done once — and all of it.
+ *
+ * `asked` is declared as "the words from their own sentence that asked for
+ * this one", and the model fills it with **the whole sentence**, reliably,
+ * on exactly the sentences plan.ts exists for. Measured against the live
+ * model with the real declarations:
+ *
+ *   "put gym at 7 and lunch at 12 and a study block at 3 in my calendar
+ *    today"
+ *      → calendar_add {what: gym,   when: today at 7}   asked: <the lot>
+ *      → calendar_add {what: lunch, when: today at 12}  asked: <the lot>
+ *      → calendar_add {what: study block, when: today at 3} asked: <the lot>
+ *
+ * Three correct calls, correctly split, each quoting all of it. A step
+ * replayed as that quote is the whole sentence said again, so the turn did
+ * the **first** thing a second time and never reached the other two.
+ * Measured end to end through the real planFrom against the live model: two
+ * identical gym events at seven, no lunch, no study block. From the outside
+ * that is "it created a ton of events at that time", and the half he asked
+ * for silently missing.
+ *
+ * Two things, and they fail differently on purpose. The quote is narrowed to
+ * the clause whose words match the call's own arguments, which is what makes
+ * the other steps happen; and an action already taken in this sentence is
+ * refused by what it *is* rather than by how it was worded, which is what
+ * makes a duplicate impossible even when the narrowing declines to try.
+ */
+section('One sentence, done once, and all of it');
+{
+  const plan = require(path.join(OUT, 'lib/plan.js'));
+  const idFor = (n) => require(path.join(OUT, 'lib/tools.js')).abilityIdFor(n, ALL.map((a) => a.id));
+
+  // The live model's own output, verbatim: three calls, three different
+  // events, one quote between them.
+  const SAID = 'put gym at 7 and lunch at 12 and a study block at 3 in my calendar today';
+  const CALLS = [
+    { name: 'calendar_add', args: { asked: SAID, what: 'lunch', when: 'today at 12' } },
+    { name: 'calendar_add', args: { asked: SAID, what: 'Study block', when: 'today at 3' } },
+  ];
+
+  const kept = plan.planFrom(CALLS, ALL, idFor, SAID);
+  check(kept !== null && kept.steps.length === 2,
+    'the two things the turn did not do are both kept',
+    'deduplicated by the quote they shared, they became one step');
+  check(
+    kept !== null && kept.steps.every((s) => s.asked !== SAID),
+    'and neither of them is replayed as the whole sentence',
+    'replaying the whole sentence does the first thing again — two gyms, no lunch'
+  );
+  check(
+    kept !== null && /lunch/i.test(kept.steps[0].asked) && !/gym/i.test(kept.steps[0].asked),
+    'each step carries the part of the sentence that asked for it',
+    kept === null ? 'no plan' : JSON.stringify(kept.steps.map((s) => s.asked))
+  );
+  check(
+    kept !== null && /study/i.test(kept.steps[1].asked) && !/gym/i.test(kept.steps[1].asked),
+    'including the last one, which the conjunctions leave longest'
+  );
+
+  /*
+   * The one that must never fire. Cutting a sentence can cut something out
+   * of it, and a message is the thing least able to survive that: "text
+   * Priya I'm three minutes late and I'll bring the deck" splits at "and",
+   * and either half is a text nobody wrote.
+   */
+  const PROSE = "text priya I'm three minutes late and I'll bring the deck";
+  check(
+    plan.wordsFor(PROSE, { to: 'Priya', body: "I'm three minutes late and I'll bring the deck" }, PROSE) === PROSE,
+    'a call carrying prose keeps the whole sentence, uncut',
+    'half a message is worse than a repeated action: nothing downstream can catch it'
+  );
+  const NOTHING = 'put the kettle on and sort my life out';
+  check(
+    plan.wordsFor(NOTHING, { what: 'laundry' }, NOTHING) === NOTHING,
+    'and so does one whose arguments match no part of it',
+    'a guess at which clause asked for something is worse than the whole sentence'
+  );
+  check(
+    plan.wordsFor('book it, 3pm', { when: '3pm' }, 'book it, 3pm') === 'book it, 3pm',
+    'a one-word clause is not a request and is never replayed as one',
+    '"3pm" on its own asks the model to guess what it is about'
+  );
+
+  /* What an action is, rather than how it was quoted. */
+  const same = plan.signature('calendar.add', { asked: 'the whole sentence', what: 'gym', when: 'today at 7' });
+  check(
+    same === plan.signature('calendar.add', { what: 'gym', asked: 'gym at 7', when: 'today at 7' }),
+    'two calls quoted differently are the same action',
+    'the quote is the half the model is careless with, so it is not part of what an action is'
+  );
+  check(
+    same === plan.signature('calendar.add', { what: 'gym', when: 'today at 7', confirmed: 'yes' }),
+    'and so are an action and its confirmed re-run'
+  );
+  check(
+    same !== plan.signature('calendar.add', { what: 'gym', when: 'today at 9' }),
+    'two events they really did ask for are two actions',
+    '"gym at 7 and gym at 9" must not collapse into one'
+  );
+
+  const held = plan.record({ steps: [], at: 0, made: Date.now(), done: [] }, same);
+  check(plan.alreadyDone(held, same), 'what this sentence has done, it knows it has done');
+  check(
+    !plan.alreadyDone(held, plan.signature('calendar.add', { what: 'gym', when: 'today at 9' })),
+    'and nothing else is refused on the strength of it'
+  );
+  check(!plan.alreadyDone(null, same), 'with no plan running, nothing is refused at all',
+    'the guard belongs to one sentence; saying it again tomorrow must work');
+
+  /* The wiring, which the module cannot see. */
+  const brain = fs.readFileSync(path.join(ROOT, 'src/lib/brain.ts'), 'utf8');
+  const agent = fs.readFileSync(path.join(ROOT, 'src/context/agent.tsx'), 'utf8');
+  check(
+    /abilityIdFor\(name, available\.map\(\(a\) => a\.id\)\),\s*(?:\/\/[^\n]*\n\s*)*userText\s*\n?\s*\);/.test(brain),
+    'the loop hands the plan their sentence, so a step can be narrowed to part of it',
+    'without it every step is quoted as the whole thing again'
+  );
+  const guard = between(
+    agent,
+    'One sentence never does the same thing twice.',
+    'running.current = true;',
+    { least: 400, most: 3000 }
+  );
+  check(
+    guard !== null && /plan\.alreadyDone\(queue\.current, mark\)/.test(guard),
+    'the guard is asked before anything runs',
+    'asked afterwards it is a report, not a guard'
+  );
+  check(
+    guard !== null && /if \(replaying && plan\.alreadyDone/.test(guard),
+    'and only of a replayed step',
+    'the turn’s own action is the one they asked for; it is never the duplicate'
+  );
+  check(
+    guard !== null && /queue\.current = plan\.record\(queue\.current, mark\)/.test(guard),
+    'and what runs is recorded, or the next step has nothing to compare against'
+  );
+  check(
+    guard !== null && !/runAbility/.test(guard),
+    'nothing runs inside the guard itself'
+  );
+}
+
+/**
+ * Tabs Grove opened are Grove's to tidy.
+ *
+ * A job that goes somewhere opens a tab, and when the tab *is* the job — a
+ * video, a recipe, a doc — leaves it, which is right. Nine jobs later there
+ * are nine of them, several still playing, and not one was opened by him. In
+ * the log the count read at the start of each job walks up on its own: four,
+ * five, six.
+ *
+ * Two halves. A task going to a site Grove already has a tab on takes that
+ * tab instead of adding a second; and "close your tabs" is answered here
+ * rather than by the model, which — measured, with the real declarations —
+ * came back with `mac_use` and the goal "Close the tabs you opened in the
+ * browser": a tab-closing job that begins by opening a tab.
+ *
+ * The whole risk is the false catch, and it points one way: **their tabs are
+ * theirs.** A missed phrase costs what it cost yesterday; a wrong catch
+ * closes something somebody was reading.
+ */
+laterSection('Tabs Grove opened are Grove’s to tidy', async () => {
+  const browser = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
+  const commands = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Commands.swift'), 'utf8');
+  const jobs = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Jobs.swift'), 'utf8');
+
+  check(/static func ownTab\(for url: String\) async -> String\?/.test(browser),
+    'a task can find the tab Grove already has on a site');
+  check(
+    /if task\.tab\.isEmpty, let kept = await Browser\.ownTab\(for: url\)/.test(browser),
+    'and takes it before opening a second one',
+    'this is the whole of "a second YouTube"'
+  );
+  check(
+    browser.indexOf('await Browser.ownTab(for: url)') < browser.indexOf('await Browser.newTab()\n          task.tab = Browser.tab'),
+    'asked before the new tab, not after it',
+    'after it there are already two'
+  );
+  const cap = /static let keepTabs = (\d+)/.exec(browser);
+  check(cap !== null && Number(cap[1]) >= 1 && Number(cap[1]) <= 5,
+    `Grove keeps at most ${cap ? cap[1] : '?'} tabs of its own`,
+    'no cap is the pile with extra steps');
+
+  /*
+   * The line that makes the rest of it safe. Every tab Grove touches in
+   * anger comes out of `mine`, and `mine` is only ever written where a tab
+   * Grove itself opened is recorded.
+   */
+  const closing = between(browser, 'static func closeMine()', 'static func claim(', { least: 200, most: 1200 });
+  check(closing !== null && /for kept in held/.test(closing) && !/page\.tabs|front window|tabs of w/.test(closing),
+    'closing only ever walks Grove’s own list, never their open tabs',
+    'one line reaching for the window’s tabs is somebody’s afternoon closed');
+  check(
+    (browser.match(/mine\.append\(/g) || []).length === 1,
+    'and there is exactly one place a tab is recorded as Grove’s'
+  );
+  check(/Browser\.mine\.removeAll \{ \$0\.ref == task\.tab \}/.test(browser),
+    'a tab closed with its job leaves the list too',
+    'a dead ref in the list is a tab the cap thinks it still has');
+
+  check(/if Tabs\.asksToClose\(raw\) \{ return make\("tabs\.close"\) \}/.test(commands),
+    'the phrase is recognised as a command rather than sent to the model');
+  check(/case "tabs\.close": closeOwnTabs\(done: done\)/.test(jobs),
+    'and there is a job that does it');
+  check(/I haven't got any tabs open/.test(jobs),
+    'nothing to close says so, rather than claiming to have closed something');
+
+  const swiftc = cp.spawnSync('which', ['swiftc'], { encoding: 'utf8' }).status === 0;
+  if (!swiftc) {
+    check(false, 'the matcher itself could not be run: no swiftc on this machine',
+      'the source checks above passed; what a sentence actually matches was NOT tested');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-tabs-'));
+  try {
+    fs.copyFileSync(path.join(ROOT, 'mac/Sources/Grove/Tabs.swift'), path.join(dir, 'Tabs.swift'));
+    // true: Grove's own tabs go. false: leave it alone.
+    const table = [
+      ['close your tabs', true],
+      ['close the tabs you opened', true],
+      ['can you close all those tabs', true],
+      ['close the tabs', true],
+      ['shut your tabs please', true],
+      ['tidy up your tabs', true],
+      ['clean up all of those extra tabs', true],
+      ['get rid of the tabs you left open', true],
+      ['close that tab', true],
+      // Theirs. The one that matters, and it points the other way from the rest.
+      ['close my tabs', false],
+      ['close my own tabs', false],
+      ['close all my tabs', false],
+      // Asking for a tab, not asking for one to go.
+      ['open a new tab', false],
+      ['open another tab and search for it', false],
+      // A question is never a command.
+      ['can you close tabs?', false],
+      ['how many tabs have I got open?', false],
+      ['what tabs are open', false],
+      // The words, in sentences that ask for something else entirely.
+      ['close the cookie banner and find me a tab for the song', false],
+      /*
+       * These two are the ones that test the distance rule, and nothing else
+       * in this table does: both words are present, neither is excused by
+       * the "my" rule or the "a tab" rule, and the verb is nowhere near the
+       * tabs. Added after the rule was removed and every check still passed.
+       */
+      ['clear the calendar and tell me which tabs are open', false],
+      ['close the player and put the video in the last tab back on', false],
+      ['clear my calendar for tomorrow', false],
+      ['close the video', false],
+      ['shut down chrome', false],
+      ['play wordle', false],
+      ['order me a burrito on uber eats', false],
+    ];
+    fs.writeFileSync(path.join(dir, 'main.swift'),
+      'let table: [(String, Bool)] = [\n' +
+      table.map(([said, want]) => `  (${JSON.stringify(said)}, ${want}),`).join('\n') +
+      '\n]\nfor (said, want) in table {\n' +
+      '  let got = Tabs.asksToClose(said)\n' +
+      '  print("\\(got == want ? "ok" : "NO")\\t\\(said)\\t\\(got)")\n' +
+      '}\n');
+    const built = cp.spawnSync('swiftc', ['-O', '-o', path.join(dir, 'run'),
+      path.join(dir, 'Tabs.swift'), path.join(dir, 'main.swift')], { encoding: 'utf8' });
+    if (built.status !== 0) {
+      check(false, 'the matcher compiles', (built.stderr || '').split('\n').slice(0, 4).join('\n         '));
+      return;
+    }
+    const rows = (cp.spawnSync(path.join(dir, 'run'), { encoding: 'utf8' }).stdout || '').trim().split('\n');
+    check(rows.length === table.length, 'every sentence was actually judged',
+      `${rows.length} of ${table.length} came back`);
+    const bad = (want) => rows
+      .filter((l) => l.startsWith('NO') && table.find(([s]) => l.includes(s))?.[1] === want)
+      .map((l) => `"${l.split('\t')[1]}" → ${l.split('\t')[2]}`);
+    check(bad(true).length === 0, 'asking Grove to close its tabs closes them',
+      bad(true).join('\n         '));
+    check(bad(false).length === 0, 'and nothing else does — their tabs above all',
+      bad(false).join('\n         ') + '\n         a false catch closes something they were reading');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -923,7 +923,10 @@ async function runTurn(
         const plan = planFrom(
           turn.calls.slice(at + 1).map((c) => ({ name: c.name, args: c.args })),
           available,
-          (name) => abilityIdFor(name, available.map((a) => a.id))
+          (name) => abilityIdFor(name, available.map((a) => a.id)),
+          // Their sentence, so each step can be narrowed to the part of it
+          // that asked for that step. The model quotes the whole thing.
+          userText
         );
         return {
           text: said,

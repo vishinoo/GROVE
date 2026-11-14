@@ -33,6 +33,10 @@ enum Commands {
     // chess game was searched for in Apple Music.
     if text.range(of: #"^(play|shuffle|play music|play some music|shuffle my music)$"#, options: .regularExpression) != nil { return make("music.play", ["what": ""]) }
 
+    // Grove's own tabs, closed by Grove rather than by a browser job that
+    // begins by opening one. Tabs.swift says what counts and what never does.
+    if Tabs.asksToClose(raw) { return make("tabs.close") }
+
     if let m = text.range(of: #"^open\b"#, options: .regularExpression) {
       let what = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst(text.distance(from: text.startIndex, to: m.upperBound)))
         .trimmingCharacters(in: .whitespacesAndNewlines)

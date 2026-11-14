@@ -59,6 +59,11 @@ export type Plan = {
   at: number;
   /** When the sentence was said. */
   made: number;
+  /**
+   * What this sentence has already done, by `signature`. A step may never
+   * repeat one of these, however the model quoted it.
+   */
+  done: string[];
 };
 
 /**
@@ -90,7 +95,13 @@ type Known = { id: string; reads?: boolean };
  * and quotes the words that asked for it. A step with no quote cannot be
  * replayed, and inventing one would be Grove putting words in their mouth.
  */
-export function planFrom(rest: Call[], known: Known[], idFor: (name: string) => string | null, now = Date.now()): Plan | null {
+export function planFrom(
+  rest: Call[],
+  known: Known[],
+  idFor: (name: string) => string | null,
+  said = '',
+  now = Date.now()
+): Plan | null {
   const steps: Step[] = [];
   const seen = new Set<string>();
   for (const call of rest) {
@@ -105,19 +116,25 @@ export function planFrom(rest: Call[], known: Known[], idFor: (name: string) => 
       // version of that; the step goes.
       continue;
     }
-    const asked = String(args.asked ?? '').trim();
-    if (asked.length < 3) continue;
+    const quoted = String(args.asked ?? '').trim();
+    if (quoted.length < 3) continue;
 
-    // The same words twice is one step. A model asked for five things
-    // sometimes names one of them twice, and doing it twice is worse than
-    // not doing it at all when the thing is an order.
-    const key = `${ability.id}:${asked.toLowerCase()}`;
+    // Their words for *this* step rather than for the whole sentence. See
+    // `wordsFor`: the model quotes the lot, and replaying the lot does the
+    // first thing again instead of the next one.
+    const asked = wordsFor(said, args, quoted);
+
+    // The same action twice is one step — by what it does, not by how it was
+    // quoted, since the quote is the part the model is careless with. A model
+    // asked for five things sometimes names one of them twice, and doing it
+    // twice is worse than not doing it at all when the thing is an order.
+    const key = signature(ability.id, args);
     if (seen.has(key)) continue;
     seen.add(key);
 
     steps.push({ tool: ability.id, asked });
   }
-  return steps.length ? { steps, at: 0, made: now } : null;
+  return steps.length ? { steps, at: 0, made: now, done: [] } : null;
 }
 
 /** The next thing to say back, or null if there is nothing left or it is stale. */
@@ -136,4 +153,146 @@ export function advance(plan: Plan): Plan {
 export function remaining(plan: Plan | null, now = Date.now()): Step[] {
   if (!plan || now - plan.made > PLAN_LIFE_MS) return [];
   return plan.steps.slice(plan.at);
+}
+
+/* --------------------------------------------------- their own words, narrowed */
+
+/**
+ * Which of their words asked for this one thing.
+ *
+ * `asked` is declared as "the words from their own sentence that asked for
+ * this one", and the model fills it with **the whole sentence** — reliably,
+ * on exactly the sentences this file exists for. Measured against the live
+ * model with the real declarations: *"put gym at 7 and lunch at 12 and a
+ * study block at 3 in my calendar today"* comes back as three correct
+ * `calendar.add` calls (gym/7, lunch/12, study/3), and all three quote the
+ * entire sentence.
+ *
+ * Replayed, that quote is the whole sentence said again — so the turn does
+ * the **first** thing a second time and never reaches the other two. One
+ * sentence asking for three events made two of the first one and none of the
+ * rest, which from the outside is *"it created a ton of events at that
+ * time"*.
+ *
+ * The arguments are the half the model gets right, so the words are found
+ * from them: the sentence is cut into clauses, and the clause whose words
+ * overlap this call's own arguments is the one that asked for it. Whole
+ * words, never substrings — the rule this codebase keeps relearning.
+ *
+ * WHEN IT MAY NOT NARROW
+ *
+ * Cutting a sentence can cut something out of it, and the thing least
+ * survivable is a message. *"Text Priya I'm three minutes late and I'll
+ * bring the deck"* splits at "and", and either half is a text nobody wrote.
+ * So a call carrying prose — any argument longer than four words — keeps the
+ * whole sentence, and so does one whose arguments match no clause.
+ *
+ * The asymmetry is deliberate: a step left too wide repeats an action, which
+ * `signature` below then refuses, and a step narrowed wrongly says words
+ * nobody said, which nothing downstream can catch.
+ */
+
+/** Words that say nothing about which clause asked for something. */
+const COMMON = new Set([
+  'the', 'a', 'an', 'my', 'me', 'i', 'to', 'at', 'on', 'in', 'for', 'of', 'and', 'or',
+  'then', 'also', 'it', 'that', 'this', 'please', 'can', 'could', 'you', 'your', 'is',
+  'are', 'be', 'do', 'does', 'put', 'get', 'got', 'some', 'with', 'about', 'from',
+  'into', 'up', 'am', 'pm', 'oclock', "o'clock", 'please', 'just', 'go', 'set',
+]);
+
+const partsOf = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9']+/)
+    .filter((word) => word && !COMMON.has(word));
+
+/**
+ * A sentence cut where one request ends and the next begins.
+ *
+ * Over-cutting is cheap here — a clause that asked for nothing scores nothing
+ * and is never chosen — and under-cutting is the whole bug, so "and", "then"
+ * and a comma all count.
+ */
+export function clausesOf(sentence: string): string[] {
+  return sentence
+    .split(/[,;]|\s+(?:and then|and also|and|then|also|plus)\s+/i)
+    .map((part) => part.trim().replace(/^[-–—\s]+|[-–—\s]+$/g, ''))
+    .filter(Boolean);
+}
+
+/** The arguments a step is actually about: not the quote, not a confirmation. */
+const ownArgs = (args: Record<string, unknown>) =>
+  Object.entries(args)
+    .filter(([name]) => name.toLowerCase() !== 'asked' && !NEVER.has(name.toLowerCase()))
+    .map(([, value]) => String(value ?? '').trim())
+    .filter(Boolean);
+
+export function wordsFor(sentence: string, args: Record<string, unknown>, quoted: string): string {
+  const whole = (quoted || sentence).trim();
+  const said = sentence.trim();
+  if (!said) return whole;
+  const values = ownArgs(args);
+  // Prose. Cutting it is how a half-written text gets sent.
+  if (values.some((value) => value.split(/\s+/).length > 4)) return whole;
+
+  const want = new Set(values.flatMap(partsOf));
+  if (want.size === 0) return whole;
+
+  const clauses = clausesOf(said);
+  if (clauses.length < 2) return whole;
+
+  let best = '';
+  let most = 0;
+  for (const clause of clauses) {
+    const have = new Set(partsOf(clause));
+    let hit = 0;
+    for (const word of want) if (have.has(word)) hit += 1;
+    if (hit > most) {
+      most = hit;
+      best = clause;
+    }
+  }
+  // Two words at least: "at 3" on its own is not a request, it is a fragment,
+  // and replaying it asks the model to guess what it is about.
+  return most > 0 && best.split(/\s+/).length >= 2 ? best : whole;
+}
+
+/* ------------------------------------------------------------ done once */
+
+/**
+ * What an action *is*, so one sentence can never do it twice.
+ *
+ * The narrowing above is the fix; this is the guarantee. A step that could
+ * not be narrowed still carries the whole sentence, and replaying the whole
+ * sentence proposes the first action again — so the thing that stops a
+ * second identical event is not a quote, it is a record of what this
+ * sentence has already done.
+ *
+ * The quote is left out on purpose: two calls that differ only in how the
+ * model quoted them are the same action. `confirmed` and the rest are left
+ * out because an action and its confirmed re-run are also the same action.
+ * Anything the person genuinely asked for twice differs in its arguments —
+ * "gym at 7 and gym at 9" is two events — so the record never swallows one.
+ *
+ * Within one sentence only. Saying "add gym at 7" twice, in two sentences, is
+ * somebody who meant it.
+ */
+export function signature(tool: string, args: Record<string, unknown>): string {
+  const fields = Object.entries(args)
+    .filter(([name]) => name.toLowerCase() !== 'asked' && !NEVER.has(name.toLowerCase()))
+    .map(([name, value]) => [name.toLowerCase(), String(value ?? '').trim().toLowerCase()] as const)
+    .filter(([, value]) => value)
+    .sort((one, two) => (one[0] < two[0] ? -1 : one[0] > two[0] ? 1 : 0))
+    .map(([name, value]) => `${name}=${value}`);
+  return `${tool}(${fields.join('&')})`;
+}
+
+/** Whether this sentence has already done exactly this. */
+export function alreadyDone(held: Plan | null, sig: string): boolean {
+  return Boolean(held?.done?.includes(sig));
+}
+
+/** Records it, so the steps after it cannot do it again. */
+export function record(held: Plan, sig: string): Plan {
+  return held.done.includes(sig) ? held : { ...held, done: [...held.done, sig] };
 }
