@@ -18,6 +18,8 @@ struct LookUpdate {
   var name: String?
   var manner: String?
   var about: String?
+  var voice: String?
+  var register: String?
 }
 
 final class Look {
@@ -28,6 +30,10 @@ final class Look {
   var warp = 1.6
   var name = "Grove"
   var manner = ""
+  /** The manner framed exactly as the phone frames it (mannerDirective in persona.ts). */
+  var voice = ""
+  /** How they talk, counted on the phone (rapportDirective). The Mac has too few turns to count its own. */
+  var register = ""
   /** What Grove remembers about them, from the phone; sealed on disk by Vault, sent only when it changes. */
   var about = ""
 
@@ -41,6 +47,8 @@ final class Look {
     if d.object(forKey: "grove.look.warp") != nil { look.warp = d.double(forKey: "grove.look.warp") }
     if let v = d.string(forKey: "grove.look.name") { look.name = v }
     if let v = d.string(forKey: "grove.look.manner") { look.manner = v }
+    if let v = d.string(forKey: "grove.look.voice") { look.voice = v }
+    if let v = d.string(forKey: "grove.look.register") { look.register = v }
     look.about = Vault.load()
     return look
   }
@@ -53,6 +61,8 @@ final class Look {
     if let v = u.warp { warp = v }
     if let v = u.name, !v.isEmpty { name = v }
     if let v = u.manner { manner = v }
+    if let v = u.voice { voice = v }
+    if let v = u.register { register = v }
     if let v = u.about, v != about { about = v; Vault.save(v) }
     let d = UserDefaults.standard
     d.set(colour, forKey: "grove.look.colour")
@@ -62,6 +72,22 @@ final class Look {
     d.set(warp, forKey: "grove.look.warp")
     d.set(name, forKey: "grove.look.name")
     d.set(manner, forKey: "grove.look.manner")
+    d.set(voice, forKey: "grove.look.voice")
+    d.set(register, forKey: "grove.look.register")
+  }
+
+  /**
+    Who Grove is, for every prompt on this Mac: its name, its manner in the
+    phone's own words, and how they talk. One string built in one place, so
+    the decision, the browser agent and the stock lines cannot drift apart
+    from each other or from the phone.
+  */
+  var character: String {
+    var out = "Your name is \(name). You are the same Grove they talk to on their phone and their glasses: one friend, one memory, one conversation across all of them."
+    if !voice.isEmpty { out += "\n" + voice }
+    else if !manner.isEmpty { out += "\nYour manner, for everything you write (style only, never a reason to refuse or to change what they asked for): \(manner.prefix(900))" }
+    if !register.isEmpty { out += "\n" + register }
+    return out
   }
 
   var json: [String: Any] {

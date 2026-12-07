@@ -108,6 +108,19 @@ final class Agent {
     var delegate: Delegates.Delegate?
     /** What rides above the goal on every move: what this job is, when it is not obvious from the page. */
     var note = ""
+    /** A form to fill in (an application, a sign-up): who they are rides with every move, and it gets the time a form takes. */
+    var form = false
+    /**
+      The job as the steps a person would name — "Make the image in Gemini",
+      "Write the email to Priya", "Send it" — with the assistant doing each,
+      if one is. Written once, on the first move, and shown in the notch as a
+      list that ticks off, rather than the last three things clicked.
+    */
+    var outline: [(step: String, ai: String)] = []
+    /** Which of those it is on, from each move's "at". */
+    var at = 0
+    /** A picture a step made, for the result line. */
+    var made: URL?
     /**
       They said something while it was working, so the move in flight is now
       the wrong move.
@@ -168,6 +181,20 @@ final class Agent {
   var manner = ""
   /** What just happened on this Mac (Recent.swift), so a task can carry on from the last one. */
   var recent = ""
+  /**
+    Who they are, for a form and only for a form (`Agent.formLike`).
+
+    Everything above about not carrying the memory is right for a video or an
+    order, where the one choice that needed it was made when the ask was
+    decided. A form is the exception that proves it: every field IS a fact
+    about them. Asked to fill in a Palantir application, the agent had the
+    page and the goal and nothing else — no name, no school, no idea what
+    they had been working on — so the only honest move was to ask for each
+    field, which is the same as not doing the job.
+  */
+  var profile = ""
+  /** Goals that are a form to fill in. Read from the goal Grove wrote, the same licence as `handOver`. */
+  static let formLike = #"(?i)\b(fill(ing)? (in|out)|fill (this|it|that) (in|out)|form|application|apply(ing)? (to|for)|sign ?up for|register for|questionnaire|survey)\b"#
 
   /*
     The generation an explicit stop moved us to.
@@ -203,11 +230,13 @@ final class Agent {
     Browser.acting = false
   }
   /** Shown in the notch as it goes. */
-  var onStep: ((String, [String]) -> Void)?
+  var onStep: ((String, [String], Int, [String]) -> Void)?
   /** Something said mid-task, to be acknowledged out loud before the next move. */
   var onHeard: ((String) -> Void)?
 
   private static let maxSteps = 60
+  /** A long application: every field a move or two, plus the essays. */
+  private static let formSteps = 160
   /** A whole game of chess is a few hundred moves and waits, and that is the job, not a loop. */
   private static let gameSteps = 500
   private static let gameBudget: TimeInterval = 40 * 60
@@ -256,6 +285,13 @@ final class Agent {
     task.budget = budget
     task.handOver = goal.range(of: #"\b(stop there|hand (it )?over|they('ll| will) play|let them play|set (it|this) up for them)\b"#,
                                options: [.regularExpression, .caseInsensitive]) != nil
+    if goal.range(of: Agent.formLike, options: .regularExpression) != nil, Delegates.wanted(in: goal) == nil {
+      task.form = true
+      // A real application is twenty fields and a few essays, not a minute's work.
+      task.budget = max(budget, 12 * 60)
+      task.note = Agent.formNote + (profile.isEmpty ? "\nYou know nothing about them yet beyond what the page and the goal say." : "\nWhat you know about them (use it; never invent beyond it):\n\(profile.prefix(7000))")
+      Log.say("agent: \(task.id) is a form — \(profile.isEmpty ? "no profile" : "with what Grove knows about them")")
+    }
     // Read from the goal, which Grove wrote: the same reason the hand-over
     // above is allowed to be a phrase. A delegation is an ordinary browser
     // task with three things the mover cannot work out by looking at a page
@@ -289,6 +325,17 @@ final class Agent {
         }
         return AgentResult(state: "confirm", spoken: "Handing this to \(to.name): \"\(asked.prefix(160))\". Go ahead?", plain: true, task: task.id, detail: command)
       }
+      if Backstage.sites[to.id] != nil {
+        /*
+          Out of sight now (Backstage.swift). The visible hand-off typed into
+          their window and streamed a minute of somebody else's answer across
+          it; asked from a minimised window of Grove's own, the job is the
+          same three moves with nothing to watch.
+        */
+        task.note = Backstage.note(for: to, task: Delegates.asked(from: goal, to: to))
+        task.budget = max(budget, 4 * 60)
+        Log.say("agent: \(task.id) asking \(to.name) backstage")
+      } else {
       task.delegate = to
       task.note = Delegates.note(for: to, task: Delegates.asked(from: goal, to: to))
       // Most of a delegation is somebody else writing, so a minute's budget
@@ -297,6 +344,7 @@ final class Agent {
       // how long the run itself may take.
       task.budget = max(budget, 4 * 60)
       Log.say("agent: \(task.id) handing this to \(to.name)")
+      }
     }
     tasks[task.id] = task
     Log.say("agent: start \(task.id) \(goal)")
@@ -518,7 +566,7 @@ final class Agent {
 
     while Date().timeIntervalSince(started) < (task.game ? Agent.gameBudget : task.budget) {
       if mine != current { return overtaken(task, mine) }
-      guard task.steps < (task.game ? Agent.gameSteps : Agent.maxSteps) else {
+      guard task.steps < (task.game ? Agent.gameSteps : task.form ? Agent.formSteps : Agent.maxSteps) else {
         return AgentResult(state: "failed", spoken: "That took more steps than it should have, so I've stopped where it is. Tell me what to do next and I'll carry on from there.", plain: true, task: task.id)
       }
       task.steps += 1
@@ -663,6 +711,28 @@ final class Agent {
         Log.say("agent: \(task.id) dropped a move — they said something")
         continue
       }
+      /*
+        An essay box is written behind the page, by the better model, then
+        typed like anything else. The mover is fast and short-winded on
+        purpose — a move is a click — and a "why do you want to work here"
+        written inside a move came back as one flat sentence, or as a
+        question to them about what to say. So the mover names the question
+        and the field, and one call with the whole page and who they are
+        writes the answer: no extra tab, nothing for them to watch.
+      */
+      if (move["action"] as? String ?? "").lowercased() == "draft" {
+        let question = (move["question"] as? String) ?? Agent.label(of: (move["n"] as? Int) ?? -1, in: page)
+        show(task, "Writing your answer to \(question.prefix(40))")
+        if let written = await Agent.draft(question: question, limit: (move["limit"] as? String) ?? "", goal: task.goal, page: page, profile: profile) {
+          move["action"] = "type"
+          move["text"] = written
+          task.history.append("Drafted an answer to “\(question.prefix(80))” (\(written.split(separator: " ").count) words), typing it into [\(move["n"] ?? "")].")
+        } else {
+          task.history.append("Could not draft “\(question.prefix(80))” just now. Write it yourself in a type move, from what you know about them.")
+          continue
+        }
+        if mine != current { return overtaken(task, mine) }
+      }
       let action = (move["action"] as? String ?? "").lowercased()
       let n = (move["n"] as? Int) ?? Int("\(move["n"] ?? "")") ?? -1
       let text = move["text"] as? String ?? ""
@@ -693,11 +763,17 @@ final class Agent {
       if repeats == 2 && action != "scroll" && action != "wait" {
         task.history.append("You already did \(action) on \(label) and the page did not change the way you wanted. Do something different, or ask them.")
       }
+      if task.outline.isEmpty, let plan = move["plan"] {
+        task.outline = Agent.outline(plan)
+        task.plan = task.outline.enumerated().map { "\($0.offset). \($0.element.step)\($0.element.ai.isEmpty ? "" : " (\($0.element.ai))")" }.joined(separator: "; ")
+        if task.outline.isEmpty, let line = plan as? String { task.plan = line }
+      }
+      if let at = (move["at"] as? Int) ?? Int("\(move["at"] ?? "")"), task.outline.indices.contains(at) { task.at = max(task.at, at) }
       if let said = move["step"] as? String, !said.isEmpty { show(task, said) }
-      if task.plan.isEmpty, let plan = move["plan"] as? String { task.plan = plan }
       if ["click", "type", "keys", "select", "move"].contains(action) { task.acted = true }
       if ["click", "type", "keys", "select", "move", "go", "find"].contains(action) { task.acts += 1 }
-      if task.tab.isEmpty && task.desk.isEmpty && !["go", "tab", "ask", "done", "fail", "message", "app"].contains(action) {
+      if ["ai"].contains(action) { task.acts += 1 }
+      if task.tab.isEmpty && task.desk.isEmpty && !["go", "tab", "ask", "done", "fail", "message", "app", "ai"].contains(action) {
         task.history.append("There is no tab yet: take one of theirs with tab, or go somewhere first.")
         continue
       }
@@ -867,6 +943,40 @@ final class Agent {
         }
         task.history.append("Clicked [\(n)] \(label) → \(r)")
         await Browser.quiet()
+      case "ai":
+        // Another assistant, asked out of sight (Backstage.swift).
+        let who = ((move["ai"] as? String) ?? "chatgpt").lowercased().replacingOccurrences(of: " ", with: "")
+        let prompt = (move["prompt"] as? String) ?? text
+        let picture = (move["want"] as? String)?.lowercased() == "image" || who == "gemini" && prompt.range(of: #"(?i)\b(image|picture|photo|drawing|illustration|poster|logo)\b"#, options: .regularExpression) != nil
+        guard !prompt.isEmpty else { task.history.append("An ai move needs a prompt."); continue }
+        if task.outline.isEmpty { task.outline = [(step: "Ask \(Agent.aiName(who))", ai: who)] }
+        let asked = await Backstage.ask(who, prompt: prompt, image: picture)
+        if mine != current { return overtaken(task, mine) }
+        if let made = asked.made {
+          var line = "\(Agent.aiName(who)) answered, out of sight"
+          if let file = made.image {
+            line += ". The picture is saved at \(file.path) and is on the clipboard: to put it in an email or a message, click into the body and use {\"action\":\"paste\",\"n\":<the body>}."
+            task.made = file
+          }
+          if !made.text.isEmpty { line += "\nWhat it said:\n\(made.text.prefix(5000))" }
+          if !asked.why.isEmpty { line += "\n(\(asked.why))" }
+          task.history.append(line)
+        } else {
+          // Said, never retried in a tab in front of them: that is the
+          // screen-grab this move exists to avoid, and it is what happened
+          // the first time a backstage ask failed.
+          task.history.append("Asking \(Agent.aiName(who)) out of sight did not work: \(asked.why). Do NOT open \(Agent.aiName(who)) in a tab instead. Reply fail and say plainly what went wrong.")
+        }
+      case "paste":
+        // What is on the clipboard (a picture from a step before) into a box, by a real ⌘V.
+        guard n >= 0 else { task.history.append("paste needs n: the box to paste into."); continue }
+        _ = await Browser.js(Browser.focusJS(n))
+        await Browser.borrow {
+          _ = await Browser.run("tell application \"System Events\" to keystroke \"v\" using command down")
+          try? await _Concurrency.Task.sleep(nanoseconds: 900_000_000)
+        }
+        task.history.append("Pasted into [\(n)] \(label). Look at the page to check it is there; a picture takes a moment to upload.")
+        await Browser.quiet(within: 4)
       case "keys":
         /*
           A guess that contradicts the screen is refused before it is typed.
@@ -1070,10 +1180,45 @@ final class Agent {
   /** A new line in the notch, unless it says what the last one said. */
   private func show(_ task: Task, _ line: String) {
     let clean = String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+    // With an outline, the notch shows the job's steps ticking off, and the
+    // move in hand stands in for the step it belongs to only until the
+    // outline exists. Clicks are not steps: "Click the blue button" under
+    // "Send it" is noise, so the outline holds its own words.
+    if !task.outline.isEmpty {
+      let key = "\(task.at)"
+      guard key != task.shown.last else { return }
+      task.shown.append(key)
+      let lines = task.outline.map(\.step), icons = task.outline.map(\.ai), at = task.at
+      DispatchQueue.main.async { self.onStep?(task.goal, lines, at, icons) }
+      return
+    }
     guard clean != task.shown.last else { return }
     task.shown.append(clean)
     let recent = Array(task.shown.suffix(3))
-    DispatchQueue.main.async { self.onStep?(task.goal, recent) }
+    DispatchQueue.main.async { self.onStep?(task.goal, recent, recent.count - 1, recent.map { _ in "" }) }
+  }
+
+  /** The plan as steps, from whatever shape the model wrote it in. */
+  static func outline(_ plan: Any) -> [(step: String, ai: String)] {
+    let known = Set(["chatgpt", "gemini", "claude", "higgsfield"])
+    func tidy(_ s: String) -> String {
+      var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      while let last = t.last, ".…".contains(last) { t.removeLast() }
+      return t.prefix(1).uppercased() + t.dropFirst()
+    }
+    if let list = plan as? [[String: Any]] {
+      return list.prefix(6).compactMap { item in
+        let step = tidy((item["do"] as? String) ?? (item["step"] as? String) ?? "")
+        let ai = ((item["ai"] as? String) ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+        return step.isEmpty ? nil : (step: step, ai: known.contains(ai) ? ai : "")
+      }
+    }
+    if let list = plan as? [String] { return list.prefix(6).map(tidy).filter { !$0.isEmpty }.map { (step: $0, ai: "") } }
+    return []
+  }
+
+  static func aiName(_ id: String) -> String {
+    ["chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude", "higgsfield": "Higgsfield"][id] ?? id.capitalized
   }
 
   // MARK: reading the page
@@ -1090,19 +1235,53 @@ final class Agent {
 
   // MARK: the model
 
+  /** What a form job is, riding above the goal. */
+  static let formNote = """
+  This is a form to fill in for them, and doing it is the job: not describing it, not asking them for each answer, not handing it to someone else. Fill every field you can from what you know about them below, the goal and the page. Use draft for every open question. Gather only what you cannot possibly know into one ask at the end, then confirm on the final Submit or Apply. A long form takes many moves; keep going.
+  """
+
+  /**
+    One answer for one box on a form, written as them.
+
+    The rule it is held to is the email one (lightEmail on the phone): it may
+    polish, never add. An application answer is the one place where an
+    invented internship or grade is not embarrassing but dishonest, under
+    their name, to somebody deciding about them.
+  */
+  static func draft(question: String, limit: String, goal: String, page: Browser.Page, profile: String) async -> String? {
+    let system = """
+    You write one answer on a form for the person below, in the first person, as them: an application, a sign-up, a questionnaire. Plain, specific, confident, and in a real person's voice — not a cover-letter template and never generic praise of the company.
+    Use only what is written about them and what the page says about the role or the organisation. Never invent an employer, a project, a grade, a date, a number or a skill. When what you know is thin, write the strongest honest answer it supports, built on what is there; never fill a gap with something plausible.
+    Fit the limit when one is given; otherwise about 120 to 200 words for an essay question and one line for a short one. No markdown, no headings, no quotes around it, no placeholders in brackets.
+    Reply as JSON: {"text":"..."}
+    """
+    let user = "The question on the form: \(question)\(limit.isEmpty ? "" : "\nLimit: \(limit)")\nWhat they asked for: \(goal)\n\nAbout them:\n\(profile.isEmpty ? "(nothing known)" : String(profile.prefix(9000)))\n\nThe page (\(page.title), \(page.url)):\n\(page.text.prefix(7000))"
+    for model in ["gemini-flash-latest", ""] {
+      if let raw = await Thinking.call(system: system, user: user, temperature: 0.4, model: model.isEmpty ? nil : model, tokens: 2000),
+         let text = Thinking.parsed(raw)?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+    }
+    return nil
+  }
+
   private static let brief = """
   You are Grove, using the person's own Mac and their Chrome browser to do what they asked. They are signed in to their usual sites.
   Each turn you see the goal, what has happened so far, and the current page: its address, numbered things you can press or type into (with their state when they have one), the state of any board or grid on it, and some of its text.
   Before your first move there is no tab, and their open Chrome tabs are listed. If one is already on the site this job belongs on — above all the one in front of them, or the one your last task used — take it with {"action":"tab","n":2} and carry on from where it is: "play this song" with YouTube open means searching in that YouTube, not opening another. Otherwise go opens a new tab. Use only the site they named, or the obvious one for the job; never do it somewhere else because that happened to be open.
   Be quick, like someone who uses a browser all day: most jobs are two to four moves. Never check your own work by searching or scrolling the page once it is there: someone else checks it after you say done. Before every move, first ask whether what they asked for is already in front of them; if it is, reply done now, without scrolling, waiting or checking any further. Go straight to a search address instead of typing into a home page, and pick the first good result instead of reading them all.
-  Before choosing, look at what the last move actually did ("Result" lines in So far, and the page itself) and at your plan. On your first move only, also include "plan": the three to six steps you will take, in one line.
-  Reply with ONE next move as JSON. Every move also carries "step": what you are doing, as a person would say it in four to seven words, naming the actual thing. Never numbers, brackets or button names in step.
+  Before choosing, look at what the last move actually did ("Result" lines in So far, and the page itself) and at your plan.
+  ON YOUR FIRST MOVE ONLY, include "plan": the job broken into the steps a person would name, two to six of them, as a list: [{"do":"Make the image","ai":"gemini"},{"do":"Write the email to Priya"},{"do":"Put the image in"},{"do":"Send it"}]. Steps are what gets done, not how: never "Click", "Scroll", "Open the tab" or "Wait". Each is a verb and the thing, two to six words, sentence case, no full stop, no "I'll" or "Let me". Set "ai" only on a step another assistant does (chatgpt, gemini, claude). A one-thing job is one step.
+  Reply with ONE next move as JSON. Every move carries "at": the number of the plan step it works on, from 0. And "step": what this move does, the same way — a verb and the thing, two to six words, no full stop. Never numbers, brackets or button names in step.
   {"action":"go","url":"https://...","tab":2} — open an address; with "tab", in that one of their open tabs, in the same move. Go straight to search addresses when you can: https://www.youtube.com/results?search_query=..., https://www.google.com/search?q=..., https://www.amazon.com/s?k=..., https://www.linkedin.com/jobs/search/?keywords=..., https://www.indeed.com/jobs?q=...
   NEVER INVENT AN ADDRESS FROM A NAME. A game, a tool or a site they named is not automatically <name>.com — "play Krillion" went to krillion.com, which is not the game, and a wrong domain looks exactly like a working one until it loads. If you do not KNOW the address, search for it and open the result that is actually the thing. A name you half-recognise is a name to search for, and a search costs one move.
   {"action":"click","n":12,"summary":"..."} — when the click puts something in a cart or an order, summary is the question they will answer: the item, how many and the price, Check the quantity is what they asked for (one, unless they said more) before adding.
   {"action":"type","n":4,"text":"...","enter":true}
   {"action":"keys","text":"crane","enter":true} — real key presses, for pages that listen to the keyboard rather than a box: games like Wordle, shortcuts. Not for typing into a field. For named keys, give their names separated by spaces, several at once when that is the plan: "ArrowLeft ArrowLeft ArrowUp", "Escape", "Space", "Tab", "Backspace".
   {"action":"select","n":7,"text":"option"}
+  {"action":"ai","ai":"gemini","prompt":"...","want":"image"} — ask another assistant, out of sight in a hidden window, and get its answer back in So far: words, or a picture saved and put on the clipboard. Use gemini for any picture (want "image"); chatgpt for research that has to be right or a long piece of writing that is a step in the job; claude only when they named it. The prompt is complete on its own: what to make, with every detail they gave. Never open these sites in a tab for a step: this is the way.
+  {"action":"paste","n":12} — paste what is on the clipboard (the picture an ai move just made) into a box: an email body, a message box. Check the page afterwards that it arrived.
+  {"action":"draft","n":9,"question":"Why do you want to work here?","limit":"300 words"} — for an open question on a form (an essay box, a cover letter field, "tell us about yourself"): it is written for you from the page and what you know about them, and typed into n. Give the question as the form words it, and any word or character limit shown near it.
   {"action":"hover","n":12} — rest the pointer on something, for menus that only open on hover (an account menu, a category list). Read the page again after.
   {"action":"scroll"} {"action":"scroll","up":true} {"action":"back"} {"action":"wait"} — scroll only to read more text. Everything you can press is already listed, including what is off screen above or below; to reach a button like "Show more", press it directly instead of scrolling to find it.
   {"action":"message","app":"whatsapp","to":"Akash","text":"..."} — a message to a person through an app installed on this Mac (\(Native.apps)) instead of its website. It finds them in Contacts and asks them before sending. Use it for those apps; use the website only for apps not listed.
@@ -1119,6 +1298,7 @@ final class Agent {
   Rules:
   - Orders: before checkout, ask them to confirm the delivery address and the item you picked if either was not stated. Never change payment details. Never press the final button with click; use confirm.
   - Never type into password or card fields. If a sign-in is needed, ask them to sign in on the Mac and say when they have.
+  - FILLING IN A FORM MEANS FILLING IT IN. Every field you can answer from what you know about them, the goal and the page, you answer, without asking: name, email, school, degree, year, links, the role. Open questions are drafted with draft, never left blank and never asked about one at a time. Work down the whole form, page after page, then gather everything you truly could not know (a phone number, a grade, a yes or no only they can give) into ONE ask at the end. A file upload (a résumé) is theirs: say which box wants it in that same ask. The final Submit or Apply is a confirm, as always.
   - \(Thinking.askRule) If they already settled it — in the goal or just before — do not ask it again.
   - When the goal says they will play or do it themselves, set it up for them (open it, start the game, pick the settings) and then done: never make their moves or do their part.
   - A SITE YOU HAVE NEVER SEEN IS STILL A SITE. Most pages are the same handful of shapes — a search box, a list of results, a play button, a form, a grid. Read what is there, try the obvious thing, and look at what changed. Do not refuse because you do not recognise it, and do not go looking for a more familiar site instead: the one they named is the one they want. Give it a real go — three or four moves of actually trying — before you decide you cannot. Then say so plainly rather than clicking on hopefully.
@@ -1305,7 +1485,7 @@ final class Agent {
       return s
     }.joined(separator: "\n")
     let prompt = """
-    \(manner.isEmpty ? "" : "Your manner, for done, ask and confirm lines only (style, never a reason to change what you do): \(manner.prefix(300))\n")
+    \({ let v = Thinking.voice(manner); return v.isEmpty ? "" : "For done, ask and confirm lines only (style, never a reason to change what you do):\n\(v)\n" }())
     \(recent.isEmpty ? "" : "Just before this, on their Mac (carry on from it):\n\(recent)\n")
     \(learned.isEmpty ? "" : "What you have learned before (from earlier tasks; trust it):\n\(learned)\n")
     \(note.isEmpty ? "" : "About this job, which overrides anything below that disagrees with it:\n\(note)\n")
@@ -1561,7 +1741,7 @@ enum Browser {
     return await withCheckedContinuation { c in Script.run(bounded) { ok, out in c.resume(returning: (ok, out)) } }
   }
 
-  private static func quoted(_ s: String) -> String {
+  static func quoted(_ s: String) -> String {
     "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: " ") + "\""
   }
 
@@ -1804,9 +1984,12 @@ enum Browser {
   }
 
   static func newTab() async {
-    // Made with the screen borrowed: a new Chrome window arrives in front,
-    // and without this it stays there, over whatever they were doing.
-    let (ok, out) = await borrow {
+    // Not with the screen borrowed: borrowing brings Chrome to the front on
+    // purpose, which is right for a real click and wrong for opening a tab —
+    // it pulled them out of VS Code into Chrome for a job that needed
+    // nothing in front. Opening a tab needs no focus at all; if Chrome
+    // comes forward anyway (a new window does), the front goes straight back.
+    let (ok, out) = await Backstage.keepingFront {
       await run("""
       tell application "Google Chrome"
         -- Their own window, front first, as a tab beside theirs: a window of
@@ -2819,6 +3002,16 @@ enum Browser {
     var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(e,t);
     e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return 'ok';})()
+    """
+  }
+
+  /** Focus a box and put the caret at its end, for a real ⌘V to land in. */
+  static func focusJS(_ n: Int) -> String {
+    """
+    (function(){var e=(window.__grove&&window.__grove[\(n)])||document.querySelector('[data-grove="\(n)"]'); if(!e)return 'not found';
+    e.scrollIntoView({block:'center'}); e.focus(); if(e.click)e.click();
+    if(e.isContentEditable){var g=document.createRange();g.selectNodeContents(e);g.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(g);}
+    return 'ok';})()
     """
   }
 

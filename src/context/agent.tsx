@@ -172,6 +172,20 @@ const BARGE_TAIL_MS = 900;
 
 const GRACE_MS = 3000;
 const ANSWER_MS = 12_000;
+/**
+ * The ordinary window when there is no screen to read: locked, pocketed, or
+ * another app in front.
+
+ * `GRACE_MS` is short because of the screen: four and a half seconds of a
+ * screen saying Listening after an ordinary answer read as the app having
+ * hung. Away from the screen that argument is gone, and the cost runs the
+ * other way. The only way back in is the ring, so a conversation held on
+ * glasses with the phone locked ended after every reply, and talking to Grove
+ * meant pressing before every sentence. A window nobody sees can afford to
+ * wait. It still makes no sound at either end and still shuts on its own, and
+ * "enough" still shuts it at once.
+ */
+const AWAY_MS = 10_000;
 
 /**
  * Silence after speech has already been heard.
@@ -1767,7 +1781,7 @@ function shortFailure(text: string): string {
           exists to save a press, and this costs exactly that one press.
         */
         const playing = pausedMusic.current;
-        const window = listenAfter ? ANSWER_MS : GRACE_MS;
+        const window = listenAfter ? ANSWER_MS : AppState.currentState === 'active' ? GRACE_MS : AWAY_MS;
         setTimeout(() => {
           if (!mounted.current) return;
           // A newer press or a newer line owns the app now, and owns the

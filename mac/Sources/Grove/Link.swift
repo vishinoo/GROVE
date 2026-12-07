@@ -18,9 +18,9 @@
   here. What crosses is small, one JSON object per broadcast, each with a
   "from" and a "t":
 
-    phone → mac   hello {}                           settings {colour, label, stops, speed, warp, name, manner}
+    phone → mac   hello {}                           settings {colour, label, stops, speed, warp, name, manner, voice, register, about?}
                   job {id, kind, args}               thought {id, kind, text}
-                  said {heard, replied}              (a phone turn, for the Mac's GIFs only; not kept)
+                  said {heard, replied}              (a phone turn: the Mac's conversation for the sitting, and its GIFs)
     mac → phone   welcome {mac}                      done {id, ok, spoken, state?, task?, detail?}
                   think {id, instruction, text}      news {what, state, said, task?, speak}
                   heard {said, replied}              fact {line, wrong}
@@ -332,7 +332,7 @@ final class Link {
       onLook?(LookUpdate(
         colour: m["colour"] as? String, label: m["label"] as? String, stops: m["stops"] as? [String],
         speed: m["speed"] as? Double, warp: m["warp"] as? Double, name: m["name"] as? String, manner: m["manner"] as? String,
-        about: m["about"] as? String))
+        about: m["about"] as? String, voice: m["voice"] as? String, register: m["register"] as? String))
     case "job":
       let id = (m["id"] as? String) ?? UUID().uuidString
       let args = (m["args"] as? [String: Any] ?? [:]).compactMapValues { "\($0)" }

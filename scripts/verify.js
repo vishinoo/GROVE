@@ -1066,6 +1066,16 @@ section('A reply is finished before the microphone opens');
     'otherwise beginning a sentence would shorten the time you had to finish it'
   );
   check(speechTail < grace / 2, 'and the speech tail is a small part of the window');
+  // Away from the screen the short window has no reason to be short: nothing
+  // can read as hung, and the only way back in is a press. It must stay
+  // longer than the on-screen one and must only apply off screen, or it is
+  // the four-and-a-half-second hang again with a new name.
+  const away = ms('AWAY_MS');
+  check(Number.isFinite(away) && away > grace && away <= answer, `with no screen up, an ordinary reply waits ${away}ms`);
+  check(
+    /listenAfter \? ANSWER_MS : AppState\.currentState === 'active' \? GRACE_MS : AWAY_MS/.test(agent),
+    'and only when the app is not on screen'
+  );
 
   // An offer ends in a question, so it must get the question's window. The
   // whole point of asking is that someone answers.
@@ -5490,8 +5500,10 @@ section('A newer request of theirs is not a stop');
     'three sites each deciding this is three chances to get it wrong'
   );
   check(
-    (agent.match(/return overtaken\(task, mine\)/g) || []).length === 3,
-    'all three places where a generation is checked go through it',
+    // Five since the draft step and the backstage ask: each is a wait a
+    // stop can land in, and it must end the run the same way.
+    (agent.match(/return overtaken\(task, mine\)/g) || []).length === 5,
+    'all five places where a generation is checked go through it',
     'the one that does not is the one that still announces a stop'
   );
 
@@ -5795,7 +5807,7 @@ section('One sentence, done once, and all of it');
     agent,
     'One sentence never does the same thing twice.',
     'running.current = true;',
-    { least: 400, most: 3000 }
+    { min: 400, max: 3000 }
   );
   check(
     guard !== null && /plan\.alreadyDone\(queue\.current, mark\)/.test(guard),
@@ -5863,7 +5875,7 @@ laterSection('Tabs Grove opened are Grove’s to tidy', async () => {
    * anger comes out of `mine`, and `mine` is only ever written where a tab
    * Grove itself opened is recorded.
    */
-  const closing = between(browser, 'static func closeMine()', 'static func claim(', { least: 200, most: 1200 });
+  const closing = between(browser, 'static func closeMine()', 'static func claim(', { min: 200, max: 1200 });
   check(closing !== null && /for kept in held/.test(closing) && !/page\.tabs|front window|tabs of w/.test(closing),
     'closing only ever walks Grove’s own list, never their open tabs',
     'one line reaching for the window’s tabs is somebody’s afternoon closed');

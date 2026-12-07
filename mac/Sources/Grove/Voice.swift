@@ -21,22 +21,47 @@ final class Voice {
   /** Already listening: a second start would tear the first one down mid-sentence. */
   var busy: Bool { task != nil }
 
+  /**
+    Why the last attempt heard nothing: a reason, or "" for real silence.
+
+    A microphone that never opened reports exactly what a microphone nobody
+    spoke into reports — nothing — so the one line in the log was "mic: three
+    silences, closing it" either way, for a dead recogniser and for a quiet
+    room. That is the same lie as a check that passes without running, and it
+    is the whole reason a press that does nothing has nowhere to be read
+    about. Every way out of starting now says which it was.
+  */
+  nonisolated(unsafe) static var trouble = ""
+
+  private func failed(_ why: String) {
+    Voice.trouble = why
+    Log.say("mic: could not start — \(why)")
+    end()
+  }
+
   func listen(partial: @escaping (String) -> Void, done: @escaping (String?) -> Void) {
     stop()
     finished = done
     latest = ""
+    Voice.trouble = ""
     SFSpeechRecognizer.requestAuthorization { status in
       DispatchQueue.main.async {
-        guard status == .authorized else { self.end(); return }
+        guard status == .authorized else {
+          self.failed("speech recognition is not allowed — Privacy & Security › Speech Recognition")
+          return
+        }
         AVCaptureDevice.requestAccess(for: .audio) { granted in
-          DispatchQueue.main.async { granted ? self.start(partial) : self.end() }
+          DispatchQueue.main.async {
+            granted ? self.start(partial) : self.failed("the microphone is not allowed — Privacy & Security › Microphone")
+          }
         }
       }
     }
   }
 
   private func start(_ partial: @escaping (String) -> Void) {
-    guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else { end(); return }
+    guard let recognizer = SFSpeechRecognizer() else { failed("there is no recogniser for this language"); return }
+    guard recognizer.isAvailable else { failed("the recogniser is not available right now"); return }
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.contextualStrings = Heard.hints
@@ -48,7 +73,13 @@ final class Voice {
     input.removeTap(onBus: 0)
     input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
     engine.prepare()
-    do { try engine.start() } catch { end(); return }
+    // The one that actually happens: another app holding the input, or a
+    // route with no microphone on it at all. It arrives as a CoreAudio
+    // number and nothing else, so the number is kept — it is the useful part.
+    do { try engine.start() } catch {
+      failed("the audio input would not open — \(error.localizedDescription)")
+      return
+    }
 
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
       guard let self else { return }

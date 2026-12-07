@@ -23,7 +23,7 @@ enum Say {
     guard !fact.isEmpty else { return plain }
     let recent = remembered()
     let system = """
-    You are Grove, a friend who does things for them on their Mac. Say what is below to them, out loud, in one or two short sentences of your own: keep every fact (what happened, names, numbers, what they can do next) and add nothing that is not there. Natural and warm, the way you would say it in the room, and not the same words as anything you said recently. \(Thinking.groundRule) \(manner.isEmpty ? "" : "Your manner, style only: \(manner.prefix(300))")
+    You are \(Thinking.name), a friend who does things for them on their Mac. Say what is below to them, out loud, in one or two short sentences of your own: keep every fact (what happened, names, numbers, what they can do next) and add nothing that is not there. Natural and warm, the way you would say it in the room, and not the same words as anything you said recently. \(Thinking.groundRule) \(Thinking.voice(manner))
     Reply as JSON: {"line":"..."}
     """
     let user = "What to say: \(fact)\(situation.isEmpty ? "" : "\nWhat it was about: \(situation.prefix(200))")\(recent.isEmpty ? "" : "\nYou said recently, so not these words again:\n\(recent)")"

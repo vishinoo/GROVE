@@ -166,6 +166,9 @@ enum Delegates {
     let rest = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     // Nothing left but the hand-off ("ask Claude") is not a request anybody
     // could answer, so the original goes instead.
+    // "Ask ChatGPT for three names" leaves "for three names", which reads to
+    // the other model as half a sentence. Said to it, it is a request.
+    if rest.lowercased().hasPrefix("for ") { return "Give me " + rest.dropFirst(4) }
     return rest.count < 4 ? trimmed : rest
   }
 
@@ -252,6 +255,7 @@ enum Delegates {
     NEVER FOR A QUESTION, AND NEVER FOR CONVERSATION. "Teach me something interesting", "I'm bored", "what should I read", "explain this to me", "what do you think", "tell me about X" — all of those are YOURS. SO IS LOOKING SOMETHING UP: news, scores, prices, what happened today, what is on near them, finding three interesting things. You can search; that is not a job for somebody else. Answer them, or put something on worth watching or reading. Sending a curious question to another assistant is the most irritating thing you can do with it: they asked you, they are standing in front of you, and handing it over reads as not wanting to talk to them.
     Do not NAME one of them either, in any reply, unless you are actually sending them a job. "You could ask ChatGPT" is not an answer, it is a shrug.
     Unsure whether they named one at all? Then they did not, and it is a question. When they named one but it is unclear which of the two they meant, ask: IF YOU ARE NOT SURE WHICH, ASK — one short question naming the two.
+    A job with several parts stays ONE goal with all of them in it, in order — "Make an image of a dog surfing with Gemini, then email it to Priya" — never split, and never only the part the assistant does: the browser breaks it into steps and asks the assistant out of sight.
     Put the whole request in the goal, naming the assistant and repeating what they want in their own words: "Ask ChatGPT to write a cover letter for the Jane Street internship", "Ask Higgsfield to make a ten second video of a dog surfing". Say which one you picked in your line to them, in passing, the way you would mention who you asked — never as a disclaimer about what you cannot do.
     """
   }

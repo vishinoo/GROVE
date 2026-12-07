@@ -14,6 +14,9 @@ import { capabilities } from '@/lib/capabilities';
 import { useDevMode } from '@/lib/devMode';
 import { sendLook, startMac } from '@/lib/mac';
 import { loadFacts, memoryData } from '@/lib/memory';
+import { entityLines, lately, loadLife, whoIsWho, type Life } from '@/lib/life';
+import { mannerDirective } from '@/lib/persona';
+import { rapport, rapportDirective } from '@/lib/rapport';
 import { rememberIntro } from '@/lib/consolidate';
 import { takeIntro } from '@/lib/firstRun';
 import { Elevation, Fonts, Radius } from '@/constants/theme';
@@ -51,6 +54,22 @@ const TABS: { name: string; label: string; icon: IconName }[] = [
   { name: 'sparks', label: 'Memory', icon: 'map' },
   { name: 'settings', label: 'Settings', icon: 'settings' },
 ];
+
+/**
+ * The long memory, for the Mac: the people and projects in their life with
+ * what is known about each, and what is still owed. The forty facts alone
+ * made the Mac a stranger who had been told a few things — it filled in a
+ * Palantir application knowing their year and major and nothing about what
+ * they had built. The Mac picks the lines that bear on each ask
+ * (Thinking.relevant), so sending more does not mean sending it all every time.
+ */
+function lifeForMac(life: Life): string {
+  const top = [...life.entities]
+    .filter((e) => e.kind === 'person' || e.kind === 'project')
+    .sort((a, b) => b.mentions - a.mentions || b.lastSeen.localeCompare(a.lastSeen))
+    .slice(0, 12);
+  return [whoIsWho(life, 25), ...top.map((e) => entityLines(life, e)), lately(life)].filter(Boolean).join('\n');
+}
 
 export default function AppLayout() {
   const { status } = useSession();
@@ -112,10 +131,21 @@ function OnTheField() {
       warp: colour.warp,
       name: persona.name,
       manner: persona.manner,
+      // The phone's own framing of the manner, word for word, so the Mac is
+      // the same character rather than a second reading of the same words.
+      voice: mannerDirective(persona),
     };
+    // And how they talk, counted here (rapport.ts): the Mac has no turns of
+    // its own to count, so without it the two Groves spoke at different lengths.
     const send = () =>
-      void (uid ? loadFacts(uid) : Promise.resolve([]))
-        .then((facts) => sendLook({ ...look, about: memoryData(facts).slice(0, 3000) }))
+      void Promise.all([
+        uid ? loadFacts(uid).catch(() => []) : Promise.resolve([]),
+        uid ? rapport(uid).then(rapportDirective).catch(() => '') : Promise.resolve(''),
+        uid ? loadLife(uid).then(lifeForMac).catch(() => '') : Promise.resolve(''),
+      ])
+        .then(([facts, register, life]) =>
+          sendLook({ ...look, register, about: [memoryData(facts), life].filter(Boolean).join('\n\n').slice(0, 9000) })
+        )
         .catch(() => sendLook(look));
     send();
     const every = setInterval(send, 10 * 60_000);

@@ -54,7 +54,7 @@ enum Context {
   }
 
   /** The focused window's title, through Accessibility, which Grove already has for ⌘K. */
-  private static func windowTitle(pid: pid_t) -> String {
+  static func windowTitle(pid: pid_t) -> String {
     let app = AXUIElementCreateApplication(pid)
     var window: CFTypeRef?
     guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success, let window else { return "" }

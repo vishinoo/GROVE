@@ -64,10 +64,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Browser.releaseKeyboard = { [weak self] in self?.notch.releaseKeyboard() }
     notch.onMessage = { [weak self] message in self?.fromPanel(message) }
 
+    Thinking.character = look.character
+    Thinking.name = look.name
+    MainActor.assumeIsolated { Habits.start() }
     link.onLook = { [weak self] incoming in
       guard let self else { return }
       let changedColour = incoming.colour != nil && incoming.colour != self.look.colour
       self.look.apply(incoming)
+      Thinking.character = self.look.character
+      Thinking.name = self.look.name
       self.notch.setLook(self.look)
       MainActor.assumeIsolated { self.home.setLook() }
       if changedColour { self.notch.show("synced", ["label": self.look.colourLabel], pin: false, closeAfter: 2.2) }
@@ -79,7 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self.refreshMenu()
     }
     link.onJob = { [weak self] job, reply in self?.run(job, reply: reply) }
-    link.onSaid = { [weak self] heard, replied in self?.reactToPhone(heard: heard, replied: replied) }
+    // A turn on the phone is a turn in this conversation too, not only a cue for a face.
+    link.onSaid = { [weak self] heard, replied in
+      Recent.phone(heard: heard, replied: replied)
+      self?.reactToPhone(heard: heard, replied: replied)
+    }
     link.onPaired = { [weak self] in self?.notch.show("done", ["title": "iPhone connected", "text": "Your phone and this Mac are one Grove now.", "ok": true], pin: false, closeAfter: 3) }
     account.onChange = { [weak self] session in
       guard let self else { return }
@@ -408,7 +417,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     anything, so the microphone is the point and the box is the fallback.
   */
   private func summon() {
-    Log.say("⌘K: opening Grove\(AppDelegate.listensItself ? ", listening" : "")")
+    // What actually happened is logged by `openMicOn`, which is the thing
+    // that decides it. This line used to claim ", listening" from the switch
+    // alone — before the decision was made, and whatever it came out as — so
+    // the one path whose failure is silent said in the log that it had
+    // worked. Same shape as a check that passes without running.
+    Log.say("⌘K: opening Grove")
     captured = nil
     notch.show("idle", ["summoned": true], pin: true)
   }
@@ -432,7 +446,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     mid-sentence, and not over Grove reading aloud, which would hear itself.
   */
   private func openMicOn(_ mode: String, _ data: [String: Any]) -> Bool {
-    guard AppDelegate.listensItself else { return false }
+    // Only a summon is ever reported on: every other card is supposed not to
+    // listen, and a line for each of those would bury the one that matters.
+    let summoned = (data["summoned"] as? Bool) == true
+    func no(_ why: String) -> Bool {
+      if summoned { Log.say("⌘K: the microphone did not open — \(why)") }
+      return false
+    }
+    guard AppDelegate.listensItself else { return no("'listen when Grove is waiting' is off in the notch's settings") }
     /*
       Only a ⌘K summon opens the microphone by itself.
 
@@ -452,10 +473,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       being true the moment somebody pins an idle card for another reason,
       and the failure would be a microphone opening with no explanation.
     */
-    guard (data["summoned"] as? Bool) == true, !voice.busy else { return false }
-    // Not over a film, a song, or Grove reading aloud: it would hear those.
-    guard !(MainActor.assumeIsolated { Speaker.shared.isReading }), !Player.soundPlaying() else { return false }
+    guard summoned else { return false }
+    guard !voice.busy else { return no("it was already open") }
+    /*
+      Not while Grove is reading aloud, because it would hear itself.
+
+      It used to refuse over **any** sound — a film, a song, a game — and
+      that is the rule that broke ⌘K. The reasoning was that the microphone
+      would hear the film, which it does; the cost was that pressing a key
+      meaning to talk did nothing at all, with a panel on screen that looks
+      exactly like a listening one, which is this app's own worst-rated
+      failure and the habit it teaches is pressing twice. There are three
+      such presses four seconds apart in the log.
+
+      Their own voice is inches from the microphone and a film is across the
+      room, so the recogniser mostly manages — and where it does not, the
+      panel is open, the words appear in it as they are said, and they can
+      see it and stop. That is recoverable. A press that does nothing is not.
+
+      Grove's own speech is the one exception worth keeping: it is not noise
+      behind the sentence, it is a second voice saying words, and the
+      recogniser cannot tell it from theirs.
+    */
+    guard !(MainActor.assumeIsolated { Speaker.shared.isReading }) else { return no("Grove is reading aloud and would hear itself") }
     dictate()
+    Log.say("⌘K: listening")
     return true
   }
 
@@ -510,6 +552,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.notch.send("dictate", ["words": said ?? "", "final": true])
         let heard = !(said ?? "").trimmingCharacters(in: .whitespaces).isEmpty
         self.quiet = heard ? 0 : self.quiet + 1
+        // A recogniser that could not start reports what an empty room
+        // reports, so "three silences" was said of both. Voice.trouble is
+        // the difference, and it is the half worth reading.
+        if !heard, !Voice.trouble.isEmpty {
+          Log.say("mic: closing it — \(Voice.trouble)")
+          self.stopListening()
+          return
+        }
         guard self.listening, self.quiet < 3, AppDelegate.listensItself else {
           if self.listening { Log.say("mic: three silences, closing it") }
           self.stopListening()
@@ -761,9 +811,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self.link.news(what: "Heard mid-task", state: "working", said: "Got it — \(short)", speak: true)
       self.notch.send("heardyou", ["words": short])
     }
-    agent.onStep = { [weak self] goal, steps in
+    agent.onStep = { [weak self] goal, steps, at, icons in
       guard let self else { return }
-      self.notch.show("job", ["title": goal, "from": from, "steps": steps, "at": max(0, steps.count - 1)], pin: true)
+      self.notch.show("job", ["title": goal, "from": from, "steps": steps, "at": max(0, at), "icons": icons], pin: true)
       /*
         What it is doing right now, quietly, for the phone's screen.
 
@@ -778,7 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         run makes about one a second, and a line nobody can read before it
         changes is the same as no line.
       */
-      if let step = steps.last, Date().timeIntervalSince(pace.told) > 3 {
+      if let step = steps.indices.contains(at) ? steps[at] : steps.last, Date().timeIntervalSince(pace.told) > 3 {
         pace.told = Date()
         self.link.news(what: goal, state: "working", said: step, speak: false)
       }
@@ -797,6 +847,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     notch.show("job", ["title": goal.isEmpty ? "Carrying on" : goal, "from": from, "steps": [first], "at": 0], pin: true)
     agent.manner = look.manner
     Say.manner = look.manner
+    // Who they are, for a form (Agent.profile): the memory, plus the address they signed in with.
+    agent.profile = [Told.block, Habits.block, Told.cleaned(look.about), account.session.map { "Their email: \($0.email)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
     if job.fromPhone && job.kind == "agent.start" { Recent.said(goal, did: "On Chrome: \(goal)", from: true) }
     agent.recent = Recent.text
     // The phone waits on an answer and the job may be a whole game of chess,

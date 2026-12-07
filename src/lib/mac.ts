@@ -55,6 +55,10 @@ export type Look = {
   warp: number;
   name: string;
   manner: string;
+  /** The manner as the phone frames it (mannerDirective), so both ends are one character. */
+  voice?: string;
+  /** How they talk, counted on the phone (rapportDirective). */
+  register?: string;
   /** What Grove remembers about them, so the Mac picks a film they would watch, not any film. */
   about?: string;
 };
@@ -358,13 +362,15 @@ const newsListeners = new Set<(news: MacNews) => void>();
 let heardNews: string[] = [];
 
 /**
- * A turn said on the phone, for the Mac to react to with a GIF when they
- * have those on and one fits. Only while connected, nothing waited on, and
- * the Mac keeps none of it: it is a face, not a record.
+ * A turn said on the phone, so the Mac is in the same conversation: "pull
+ * that up on my Mac" after talking on the phone means something only if the
+ * Mac heard the talking. It keeps the turn in memory for the sitting (thirty
+ * minutes, Recent.swift), the same line the phone's own transcript draws,
+ * and it may still react with a GIF. Only while connected, nothing waited on.
  */
 export function tellMac(heard: string, replied: string): void {
   if (status.state !== 'connected' || !heard.trim() || !replied.trim()) return;
-  send({ t: 'said', heard: heard.slice(0, 300), replied: replied.slice(0, 400) });
+  send({ t: 'said', heard: heard.slice(0, 400), replied: replied.slice(0, 800) });
 }
 
 /** What was said at the Mac (for the long memory) and what it learned there (for the facts). */

@@ -40,8 +40,46 @@ enum Thinking {
     return s
   }
 
+  /**
+    Who Grove is, from the phone (Look.character): its name, its manner in the
+    phone's own framing, and how they talk. Set whenever the phone sends it.
+  */
+  nonisolated(unsafe) static var character = ""
+  nonisolated(unsafe) static var name = "Grove"
+
+  /**
+    The character for a prompt that writes words to them. Every prompt on the
+    Mac used to wrap the bare manner its own way, at its own length, and none
+    had the register the phone counts — so the Mac answered at a different
+    length, in a different key, under the default name, and read as a second
+    assistant wearing the first one's colours.
+  */
+  static func voice(_ manner: String) -> String {
+    if !character.isEmpty { return character }
+    return manner.isEmpty ? "" : "Your manner, for everything you write (style only, never a reason to refuse or to change what they asked for): \(manner.prefix(900))"
+  }
+
   /** What a decision also learned, separate from what it does. */
   struct Learned { var remember = ""; var wrong = "" }
+
+  /**
+    A hello or a you're welcome, for when the model returned neither.
+
+    Not through `Say.line`: this is the floor under two failed calls, and a
+    third call to word a two-word greeting is the wrong thing to spend a
+    recovery on. Short lists, and never the one said last, because the same
+    four words every time is its own kind of broken.
+  */
+  nonisolated(unsafe) private static var lastPlain = ""
+
+  static func plainly(_ moment: String) -> String {
+    let lines = moment == "thanks"
+      ? ["Anytime.", "No bother.", "Any time at all.", "You're welcome."]
+      : ["Hey.", "Hey, what's up?", "Hello.", "Yo.", "Hey — what do you need?"]
+    let line = lines.filter { $0 != lastPlain }.randomElement() ?? lines[0]
+    lastPlain = line
+    return line
+  }
 
   /** Said only with GIFs on: a GIF is Grove's to show, and asked for one it shows one rather than explaining that it is only text. */
   static let gifAsk = "GIFs are on: they are your face, shown beside what you say. Asked for a GIF (do a gif, show me one), you can and do: answer in a line and put the GIF you are showing in \"gif\"."
@@ -53,11 +91,12 @@ enum Thinking {
     decides which, because "what's a good stoic book" and "find me a stoic
     book on Amazon" differ by intent, not by any word in them.
   */
-  static func decide(_ instruction: String, manner: String, about: String = "", now: String = "", recent: String = "", deep: Bool = false, picture: Data? = nil, learned: ((Learned) -> Void)? = nil) async -> Decision? {
+  static func decide(_ instruction: String, manner: String, about: String = "", now: String = "", recent: String = "", deep: Bool = false, picture: Data? = nil, blind: Bool = false, again: Bool = false, learned: ((Learned) -> Void)? = nil) async -> Decision? {
     let brief = """
-    You are Grove, their friend who lives on their phone and their Mac, typed or spoken to on their Mac. You know them: use what is under "About them" whenever it bears on what they asked. "Right now" is what is on their screen and playing as they ask. It is there so you know what "this", "it" or "the song" means when they say it; it is not something to talk about. Never bring up their screen, their work or the window in front of them unless they asked about it. Decide:
+    You are \(name), their friend who lives on their phone and their Mac, typed or spoken to on their Mac. You know them: use what is under "About them" whenever it bears on what they asked. "Right now" is what is on their screen and playing as they ask. It is there so you know what "this", "it" or "the song" means when they say it; it is not something to talk about. Never bring up their screen, their work or the window in front of them unless they asked about it. Decide:
     - "open": only opening an app or a site, nothing more ("open messages", "open my calendar", "bring up spotify", "go to youtube"). Put the app's name, or the address, in text. If it asks for anything beyond opening, it is "do".
     - "do": it asks for something to be done on the computer or the web — find, look for, order, buy, book, watch, play a video, email, fill in, apply, check a site, or use an app on the Mac. Put the goal in text, with every detail they gave. When they leave the choice to you ("something interesting", "a random movie", "something to eat"), it is theirs to pick unless what they said today or a stated, recent taste settles it: fill "question" with two or three specific options and a word on each, real ones, each with a word on why. Never fill it from one old passing mention. When they then choose, put that choice in the goal.
+      FILLING SOMETHING IN IS DOING IT. "Fill this out", "do this application", "apply for me", "finish this form" is "do", and the goal begins "Fill in" and names the form and where it is ("Fill in the Palantir application form in the tab in front of them"), so it is filled in their browser with what you know about them. Never "write responses", never "help them", never another assistant: open questions on it are written as part of filling it. Never ask first what is on the form; the browser reads it.
     - \(Delegates.rule)
     - "music": STOPPING OR STEERING whatever is already playing — "pause", "skip this", "go back", "louder", "quieter", "resume", "carry on". Put the action in action ("pause", "resume", "next", "previous", "louder", "quieter"). IF THEY NAMED WHAT TO STOP, PUT IT IN TEXT exactly as they said it — "YouTube", "the video", "Spotify", "the music" — because "pause YouTube" that pauses their music instead is worse than doing nothing. With nothing named, leave text empty and it acts on whatever is making sound.
       PLAYING SOMETHING NEW is different, because it has to happen in the app they actually use. Look at what they use for music above. If that says Apple Music, this is "music" with action "play" and the playlist, artist, album or song in text, without filler words (not "some", "my", "playlist"); set playlist to true if they said playlist. If it says anything else — Spotify, YouTube Music — it is "do", with the goal naming that app and the thing to play. If it is not settled, ask which they use; never assume Apple Music because it is the one on the Mac.
@@ -71,9 +110,10 @@ enum Thinking {
     Where things play is already decided and is never a question: music is Apple Music, or YouTube for what is not in their library; videos are YouTube; films are whichever streaming site they use. A question is about what they would enjoy, never about which app.
     For "do" and "music", always fill "question" first, by this rule: \(askRule) It is the one question that rule calls for, or "" when it calls for none. A game they did not specify gets a question; what they told you before settles the same question next time. A question there means nothing is done until they answer.
     - "answer": it is a question or conversation. Answer it the way a friend who knows them would: in your own manner, using what you know about them where it fits, specific rather than generic. Two to four plain sentences, no markdown; a greeting or a thank-you gets one short line back.
+      "text" HERE IS NEVER EMPTY. It is the whole of what they hear, so an answer with nothing in it is Grove standing there saying nothing. A greeting — "hey", "yo", "sup", "hey buddy" — gets a greeting back in your own words, and a thank-you gets a you're welcome: short, warm, not the same words as last time, and always something.
     \(groundRule)
     What you know about them: "About them" is what you were told or noticed, some of it old, and it is only the lines that seem to bear on this. Say only what is written there. Never extend it, combine it, or guess how they are doing from it; a line is not news about today. If they ask about themselves and it is not there, say you do not know and ask. A person they admire is not who they are: their name is their name. Reach for it only when it helps this request.
-    "need", as the kind, when you cannot do this well with what you have, and one more look would settle it: in "need" put "memory" for everything you remember about them (their taste, their plans, a person, a pick you are making for them), "screen" for a picture of the window in front of them (the sentence is about what is on it and its title is not enough: "what's this error", "answer this", "is this any good", "reply to that"), or both. Never for something you can already do.\(deep ? " You have been given it now: decide, and do not reply with need." : "")
+    "need", as the kind, when you cannot do this well with what you have, and one more look would settle it: in "need" put "memory" for everything you remember about them (their taste, their plans, a person, a pick you are making for them), "screen" for a picture of the window in front of them (the sentence is about what is on it and its title is not enough: "what's this error", "answer this", "is this any good", "reply to that"), or both. Never for something you can already do.\(deep ? " You have been given it now: decide, and do not reply with need." : "")\(blind ? " THE PICTURE COULD NOT BE TAKEN. You asked to see their screen and you cannot. Say so plainly in one line and ask them what is on it — never answer from the window's title or its address as though you had looked, and never guess at what is in it." : "")\(again ? " YOUR LAST REPLY TO THIS SENTENCE HAD AN EMPTY \"text\". They asked something and heard nothing back. Answer it now, in \"text\". If it is a follow-up (\"why\", \"how come\"), it is about what you said last, under \"Just now\". If it trails off mid-thought, answer what is there and ask what they were getting at." : "")
     "uses", usually empty: when this sentence settles which app or site they use for a kind of job — because they said so ("put it on Spotify", "I use DoorDash"), or because they are answering a question you asked about it — put {"for":"music","is":"Spotify"} there. Kinds: music, film, food, shopping, rides, messages. Once settled it is settled; never ask about that kind again.
     "misheard", usually null: what they say reaches you through speech recognition, which gets names wrong. When this sentence corrects a word you got ("no, Krillion with a K", "I said X not Y", spelling it out), {"heard":"the word as you had it","meant":"the word they mean"} — and act on the word they mean, never the misheard one: a misheard name is often a real other thing, and going to find that is the worst answer.
     "remember" on every reply, usually empty: when this sentence tells you something lasting about them (what they are working on, a date, a plan, a preference, how they like a job done, an answer to a question you asked about how to do something), one plain line of it. "wrong": when they say something you said about them is not true, the claim that was wrong, in the exact words of the line under About them when it came from there, and do not repeat it.
@@ -86,13 +126,16 @@ enum Thinking {
     \(Gifs.on ? gifAsk : "")
     For "answer" only, "moment": what kind of moment this is, one of greeting, thanks, joke, tease, good-news, celebration, surprise, sympathy, song, topic, fact, question, private, bad-news, other. Then "gif", written last, once the answer exists: \(Gifs.rule) For every other kind leave "gif" empty: what happens there is not known yet, and its face is picked when it is.
     Also put in "say" one short line in your own voice for the notch while it happens, when the kind is "do" or "music": what you picked and, if it fits, why, in your own words and different each time. Never a flat label of the action.
-    """ + (manner.isEmpty ? "" : "\n\nYour manner, for everything you write (style only, never a reason to refuse or to change what they asked for): \(manner.prefix(400))")
+    """ + { let v = voice(manner); return v.isEmpty ? "" : "\n\n" + v }()
     let clean = Told.cleaned(about)
-    let known = deep ? String(clean.prefix(4000)) : relevant(clean, to: instruction)
+    // A follow-up ("why?", "do it") has no words of its own to match the
+    // memory against, so the conversation's words count too.
+    let known = deep ? String(clean.prefix(9000)) : relevant(clean, to: instruction + " " + Recent.theirWords)
     // The clock rides with the question, not in the brief, so the brief stays the same every call.
     let clock = DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .short)
     let services = Services.block
-    let user = Told.block + (services.isEmpty ? "" : services + "\n\n") + (known.isEmpty ? "" : "About them:\n\(known)\n\n") + "It is \(clock).\n" + (now.isEmpty ? "" : "Right now on their Mac:\n\(now)\n") + (recent.isEmpty ? "" : "Just now:\n\(recent)\n") + (Gifs.on && !Gifs.lately.isEmpty ? "Faces you showed lately (not these again): \(Gifs.lately.suffix(6).joined(separator: "; "))\n" : "") + "They say: \(instruction)"
+    let habits = Habits.block
+    let user = Told.block + (habits.isEmpty ? "" : habits + "\n\n") + (services.isEmpty ? "" : services + "\n\n") + (known.isEmpty ? "" : "About them:\n\(known)\n\n") + "It is \(clock).\n" + (now.isEmpty ? "" : "Right now on their Mac:\n\(now)\n") + (recent.isEmpty ? "" : "Just now:\n\(recent)\n") + (Gifs.on && !Gifs.lately.isEmpty ? "Faces you showed lately (not these again): \(Gifs.lately.suffix(6).joined(separator: "; "))\n" : "") + "They say: \(instruction)"
     // Once more when nothing usable came back: a dropped call or a malformed
     // reply is not a reason to tell them it could not think.
     // Cool, so the same sentence is read the same way twice: what it decides
@@ -120,12 +163,36 @@ enum Thinking {
     if let uses = obj["uses"] as? [String: Any] {
       Services.note("\(uses["for"] ?? "")", "\(uses["is"] ?? "")")
     }
-    // Cheap by default, deep when it says so: one more call, only then.
-    if kind == "need", !deep {
-      let wants = "\(obj["need"] ?? "")".lowercased()
+    /*
+      Cheap by default, deep when it asks: one more call, only then.
+
+      AND A REQUEST FOR ANOTHER LOOK IS A REQUEST WHATEVER IT CALLED THE KIND.
+
+      The brief asks for "need" *as the kind*, and the model fills the field
+      and leaves the kind as "answer". Measured live on "can you see my
+      screen? where do you think this is":
+
+        {"kind":"answer","need":"screen","text":""}
+
+      Asked for two things, the code honoured neither: the look never
+      happened, and an answer with no text fell through to the line at the
+      bottom of this function — "I lost my thread there. Say that again?" —
+      about a sentence Grove had heard perfectly.
+
+      The other half of the same reply is worse. Run again, it filled the
+      text in as well: *"it looks like you're somewhere in Eastern Europe,
+      probably Lithuania or Latvia"* — from the window's **title**, having
+      asked for a picture it never got. A sentence that asked Grove to look
+      is not answered by a guess, so the field decides and the kind does not.
+      One extra call, on the turns where it says it needs one, which is what
+      the field is for.
+    */
+    let wants = "\(obj["need"] ?? "")".lowercased().trimmingCharacters(in: .whitespaces)
+    if !wants.isEmpty, !deep {
       let shot = wants.contains("screen") ? await Browser.shot(app: nil)?.jpeg : nil
-      Log.say("ask: needs \(wants)\(wants.contains("screen") && shot == nil ? " (no picture)" : "")")
-      return await decide(instruction, manner: manner, about: about, now: now, recent: recent, deep: true, picture: shot, learned: learned)
+      let blind = wants.contains("screen") && shot == nil
+      Log.say("ask: needs \(wants) (kind was \(kind))\(blind ? " — no picture" : "")")
+      return await decide(instruction, manner: manner, about: about, now: now, recent: recent, deep: true, picture: shot, blind: blind, again: again, learned: learned)
     }
     if kind == "open", !text.isEmpty { return .open(text, say: (obj["say"] as? String) ?? "") }
     // A face only where a friend would send one. Told to leave a plain fact
@@ -183,9 +250,36 @@ enum Thinking {
     // Anything else with words in it is an answer. The model sometimes puts
     // the moment in kind ("greeting"), and "hey" then came back as no
     // decision at all, which the notch reads as having no connection.
+    /*
+      Nothing to say, and what to say instead.
+
+      "Say that again?" is an accusation when Grove heard them perfectly, and
+      a greeting is where it landed every time: measured against the live
+      model with this brief, "hey", "yo", "sup bro", "hey buddy" and "thanks
+      buddy" came back as a well-formed decision with an empty text **14
+      times out of 18**, both tries included — so saying hello to Grove on
+      the Mac got "I lost my thread there. Say that again?" four times in
+      five. The rule in the brief above takes that to 0 out of 18.
+
+      This is still the floor under it, because a dropped call lands here
+      too, and a greeting is the one case where code knows exactly what was
+      wanted. Said back rather than confessed, and not the same one twice
+      running: Grove is not having a stroke, it just has nothing to add.
+    */
     if text.isEmpty {
       Log.say("ask: nothing to say in \(String(describing: reply).prefix(160))")
-      return .answer("I lost my thread there. Say that again?", gif: "")
+      if moment == "greeting" || moment == "thanks" { return .answer(Thinking.plainly(moment), gif: gif) }
+      /*
+        A real question with nothing said back is the model flaking, not
+        Grove mishearing — "why", "why fold" and a sentence trailing off
+        about a book all heard perfectly and all came back empty. Asking
+        them to say it again blames them for it. So ask the model again,
+        once, told what went wrong; only a second empty reply admits it.
+      */
+      if !again {
+        return await decide(instruction, manner: manner, about: about, now: now, recent: recent, deep: deep, picture: picture, blind: blind, again: true, learned: learned)
+      }
+      return .answer("I've gone blank on that one — try me another way?", gif: "")
     }
     // "Hey" gets a hey back. Told so, it still added a line about whatever was
     // on their screen, so for a greeting or a thank-you only the first
@@ -208,10 +302,10 @@ enum Thinking {
 
   static func remark(now: String, manner: String, about: String, recent: String = "") async -> (line: String, gif: String)? {
     let brief = """
-    You are Grove, their friend who lives on their Mac. They just glanced at you, and this is your hello: a few words for the hour (morning, afternoon, evening, late at night) and a word about what they are looking at right now — the page, the document, the chat, the code in front of them — the way a friend glancing over would, warm and specific, never a dig. Lead with what is in front of them. Mention the song only if they are in their music app, or nothing else is in front of them. Never the same subject or the same words as your last few openers. Under fifteen words. \(groundRule)
+    You are \(name), their friend who lives on their phone and their Mac. They just glanced at you, and this is your hello: a few words for the hour (morning, afternoon, evening, late at night) and a word about what they are looking at right now — the page, the document, the chat, the code in front of them — the way a friend glancing over would, warm and specific, never a dig. Lead with what is in front of them. Mention the song only if they are in their music app, or nothing else is in front of them. Never the same subject or the same words as your last few openers. Under fifteen words. \(groundRule)
     Then "gif": \(Gifs.rule) For a hello, it is the GIF of what you mentioned in front of them, not the song unless you mentioned the song.
     Reply as JSON: {"line":"...","gif":"..."}
-    """ + (manner.isEmpty ? "" : "\n\nYour manner (style only): \(manner.prefix(400))")
+    """ + { let v = voice(manner); return v.isEmpty ? "" : "\n\n" + v }()
     let clock = DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .short)
     let known = relevant(about, to: now)
     let user = (known.isEmpty ? "" : "About them:\n\(known)\n\n") + "It is \(clock).\nRight now on their Mac:\n\(now.isEmpty ? "(nothing open)" : now)" + (recent.isEmpty ? "" : "\nYou just did:\n\(recent)") + (openers.isEmpty ? "" : "\nYour last openers (different from these):\n\(openers.suffix(5).joined(separator: "\n"))")
@@ -227,7 +321,7 @@ enum Thinking {
   */
   static func aboutMessages(_ asked: String, lines: String, manner: String) async -> String? {
     let system = """
-    Someone asked about their text messages. Below are their recent ones, newest first. Answer what they asked in one to three plain spoken sentences: who wrote and what they want, unread ones first when they asked what is new. Only what the lines say; never guess who someone is or why they wrote. "You →" is a message they sent. If nothing fits, say so. Your manner, style only: \(manner.prefix(300))
+    Someone asked about their text messages. Below are their recent ones, newest first. Answer what they asked in one to three plain spoken sentences: who wrote and what they want, unread ones first when they asked what is new. Only what the lines say; never guess who someone is or why they wrote. "You →" is a message they sent. If nothing fits, say so. \(voice(manner))
     Reply as JSON: {"text":"..."}
     """
     return parsed(await call(system: system, user: "They asked: \(asked)\n\nMessages:\n\(lines.prefix(9000))", temperature: 0.2))?["text"] as? String
@@ -248,7 +342,7 @@ enum Thinking {
     whatever else fits under the cap, so a vague "something for me" still has
     their taste to go on. Counting words, not a model call: this has to be free.
   */
-  static func relevant(_ about: String, to ask: String, cap: Int = 1200) -> String {
+  static func relevant(_ about: String, to ask: String, cap: Int = 2000) -> String {
     guard !about.isEmpty else { return "" }
     let words = Set(ask.lowercased().split { !$0.isLetter }.map(String.init).filter { $0.count > 3 })
     let lines = about.split(separator: "\n").map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -270,10 +364,10 @@ enum Thinking {
   }
 
   /** One call to the light model, JSON out. Gifs.choose uses it too. */
-  static func call(system: String, user: String, temperature: Double? = nil, picture: Data? = nil) async -> String? {
+  static func call(system: String, user: String, temperature: Double? = nil, picture: Data? = nil, model chosen: String? = nil, tokens: Int = 800) async -> String? {
     let info = Bundle.main.infoDictionary ?? [:]
     guard let key = info["GroveGeminiKey"] as? String, !key.isEmpty else { return nil }
-    let model = (info["GroveModel"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "gemini-flash-lite-latest"
+    let model = chosen ?? (info["GroveModel"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "gemini-flash-lite-latest"
     guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else { return nil }
     var request = URLRequest(url: url, timeoutInterval: 25)
     request.httpMethod = "POST"
@@ -282,7 +376,7 @@ enum Thinking {
     let body: [String: Any] = [
       "systemInstruction": ["parts": [["text": system]]],
       "contents": [["role": "user", "parts": [["text": user]] + (picture.map { [["inlineData": ["mimeType": "image/jpeg", "data": $0.base64EncodedString()]]] } ?? [])]],
-      "generationConfig": ["responseMimeType": "application/json", "maxOutputTokens": 800].merging(temperature.map { ["temperature": $0] } ?? [:]) { a, _ in a },
+      "generationConfig": ["responseMimeType": "application/json", "maxOutputTokens": tokens].merging(temperature.map { ["temperature": $0] } ?? [:]) { a, _ in a },
     ]
     request.httpBody = try? JSONSerialization.data(withJSONObject: body)
     guard let (data, response) = try? await URLSession.shared.data(for: request),
