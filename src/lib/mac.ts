@@ -119,6 +119,10 @@ function heard(m: Record<string, unknown>) {
       const { about: _about, ...rest } = look;
       sentLook = rest;
     }
+    if (first && life) {
+      send({ t: 'life', snapshot: life });
+      sentLife = life;
+    }
   } else if (m.t === 'got') {
     receiptsSeen = true;
     received.add(String(m.id ?? ''));
@@ -310,6 +314,19 @@ export function sendLook(next: Look): void {
   if (fresh) sentAbout = about;
   sentLook = rest;
 }
+/**
+ * The ledger (ledger.ts), kept on the Mac as well as here. Only sent when it
+ * has changed, and sent again on the first welcome after a reconnect, since a
+ * Mac that was asleep when memory changed has the old one.
+ */
+export function sendLife(snapshot: string): void {
+  if (!snapshot) return;
+  life = snapshot;
+  if (status.state !== 'connected' || snapshot === sentLife) return;
+  if (send({ t: 'life', snapshot })) sentLife = snapshot;
+}
+let life: string | undefined;
+let sentLife: string | undefined;
 let sentAbout: string | undefined;
 let sentLook: Omit<Look, 'about'> | null = null;
 function sameLook(next: Look): boolean {

@@ -64,6 +64,8 @@ import { localTime, shortDate, windowFor, within as inWindow } from './when';
 import { timeoutSignal } from './abort';
 import { workOut } from './calc';
 import * as google from './google';
+import { describeWatch, stopWatching, watchFor } from './watches';
+import { cleanUrl, writtenAddresses } from './address';
 import { isGoogleConnected } from './googleAuth';
 import {
   lightBrief,
@@ -807,6 +809,63 @@ const DOC_APPEND: Ability = {
   },
 };
 
+/**
+ * Waiting for an email, so they do not have to.
+ *
+ * Not a read: it sets something that will speak later, so it takes their
+ * words like any other action. Not confirmed either, since nothing is sent,
+ * nothing is spent, and the worst a misheard watch does is say one line about
+ * an email that arrived. See watches.ts.
+ */
+const MAIL_WATCH: Ability = {
+  id: 'mail.watch',
+  name: 'Watch for an email',
+  what: 'Keeps an eye on their inbox for an email that has not arrived yet, and tells them out loud the moment it does, for up to three days. For "let me know when X replies", "tell me when the offer comes in", "track that email". Not for reading mail that is already there; use the mail tool for that.',
+  where: 'server',
+  wired: true,
+  needs: ['email'],
+  args: {
+    from: { type: 'string', what: 'who it will be from: a name, a company or an address' },
+    about: { type: 'string', what: 'what it will be about, if they said' },
+  },
+  examples: [
+    'let me know when Deloitte emails me back',
+    'tell me when Priya replies',
+    'track that email and let me know',
+    'keep an eye out for the offer email',
+  ],
+  run: async (args) => {
+    const from = writtenAddresses((args.from || '').trim());
+    const about = (args.about || '').trim();
+    if (!from && !about) return { ok: false, spoken: 'Who should I watch for?' };
+    const watch = await watchFor(currentAccount(), from, about);
+    return {
+      ok: true,
+      spoken: `Watching for ${describeWatch(watch)}. You'll hear the moment it lands.`,
+      detail: `Watching their inbox for ${describeWatch(watch)} until ${new Date(watch.until).toDateString()}. Grove will say it out loud when it arrives.`,
+    };
+  },
+};
+
+const MAIL_UNWATCH: Ability = {
+  id: 'mail.unwatch',
+  name: 'Stop watching for an email',
+  what: 'Stops watching for an email they asked Grove to look out for. With nobody named, stops every watch.',
+  where: 'server',
+  wired: true,
+  needs: ['email'],
+  args: {
+    from: { type: 'string', what: 'whose email to stop watching for, if they said' },
+  },
+  examples: ['stop watching for that email', 'you can stop tracking the Deloitte one'],
+  run: async (args) => {
+    const gone = await stopWatching(currentAccount(), args.from || '');
+    return gone
+      ? { ok: true, spoken: gone === 1 ? 'Stopped watching for it.' : `Stopped watching for all ${gone}.` }
+      : { ok: true, spoken: "I wasn't watching for anything like that." };
+  },
+};
+
 const MAIL_READ: Ability = {
   id: 'mail.search',
   name: 'Mail',
@@ -1021,7 +1080,7 @@ const MAIL_SEND: Ability = {
   },
   examples: ['email Priya to say I am running late', 'email Sam the address'],
   run: async (args) => {
-    const asked = (args.to || '').trim();
+    const asked = writtenAddresses((args.to || '').trim());
     const body = (args.body || '').trim();
     if (!asked || !body) return { ok: false, spoken: 'Who to, and saying what?' };
 
@@ -3514,6 +3573,7 @@ const NOW: Ability = {
 const MAC_MUSIC: Ability = {
   id: 'mac.music',
   name: 'Music on your Mac',
+  timeoutMs: 60_000,
   what: 'ONLY MUSIC: plays, pauses or skips a song, artist, album or playlist on their laptop, or makes the laptop louder or quieter. The music tool whenever the context says their Mac is connected, unless they say the phone. A song not in their library is played on YouTube, but it must still be a SONG. Never a game, a film, a video, a website or a mode — "play Krillion", "play Wordle", "play a movie" and "turn on study mode" are none of them music, and all belong to the Mac browser tool.',
   where: 'device',
   wired: true,
@@ -3539,7 +3599,11 @@ const MAC_MUSIC: Ability = {
     };
     const kind = KINDS[action];
     if (!kind) return { ok: false, spoken: 'I can play, pause, skip, or change the volume on your Mac. Which?' };
-    const result = await macJob(kind, kind === 'music.play' ? { what: (args.what || '').trim() } : {});
+    // A song not in their library is found on YouTube by a browser job,
+    // which takes longer than twenty seconds. Given up on at twenty, the
+    // phone said "didn't answer in time" while the song was about to start,
+    // and the second ask started a second song on top of it.
+    const result = await macJob(kind, kind === 'music.play' ? { what: (args.what || '').trim() } : {}, kind === 'music.play' ? 55_000 : 20_000);
     if (result.ok) noteMacWork({ what: `music: ${action}${args.what ? ` ${args.what.trim()}` : ''}`, state: 'done', said: result.spoken });
     return { ok: result.ok, spoken: result.spoken };
   },
@@ -3557,9 +3621,12 @@ const MAC_OPEN: Ability = {
   },
   examples: ['open notes on my mac', 'open youtube on my laptop', 'open that link on my computer'],
   run: async (args) => {
-    const what = (args.what || '').trim();
-    if (!what) return { ok: false, spoken: 'What should I open on your Mac?' };
-    const looksLikeLink = /^https?:\/\//i.test(what) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(what);
+    const raw = (args.what || '').trim();
+    if (!raw) return { ok: false, spoken: 'What should I open on your Mac?' };
+    const looksLikeLink = /^https?:\/\//i.test(raw) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(raw);
+    // A Gmail search built from a transcript arrives with the address spoken
+    // and spaces in it. See address.ts.
+    const what = looksLikeLink ? cleanUrl(raw) : raw;
     const result = await macJob(looksLikeLink ? 'open.url' : 'open.app', looksLikeLink ? { url: what } : { app: what });
     if (result.ok) noteMacWork({ what: `opened ${what}`, state: 'done', said: result.spoken });
     return { ok: result.ok, spoken: result.spoken };
@@ -4600,6 +4667,8 @@ export const ABILITIES: Ability[] = [
   DIRECTIONS,
   NAVIGATE,
   MAIL_READ,
+  MAIL_WATCH,
+  MAIL_UNWATCH,
   MAIL_SEND,
   SEND_SELF,
   BRIEF,

@@ -1,11 +1,12 @@
 /*
-  AppleScript, always on the main thread, and never one-shot.
+  AppleScript, off the main thread, and never one-shot.
 
-  NSAppleScript is not safe off the main thread, and the first sign of that
-  is the one that matters most: macOS's "allow Grove to control Music?"
-  question is never shown, the script fails quietly, and the playlists never
-  arrive. So every script here runs on main, and its error number is logged —
-  -1743 is "not allowed", which is the answer to switch on in Automation.
+  Off the main thread, macOS's "allow Grove to control Music?" question is
+  never shown: the script fails quietly with -1743 and the playlists never
+  arrive. So a script refused that way is run again on main, where the
+  question can be asked, and everything else runs on a queue of its own (see
+  `run`). The error number is logged either way — -1743 is "not allowed",
+  which is the answer to switch on in Automation.
 
   **And some of these failures mean "ask again", not "no".** A scripting
   connection to an app goes stale — the app was relaunched, or was still
@@ -39,31 +40,63 @@ enum Script {
   */
   static let worthAnotherGo: Set<Int> = [-600, -609, -1708, -1712]
 
-  static func run(_ source: String, done: @escaping (Bool, String) -> Void) {
-    attempt(source, again: true, done: done)
+  /**
+    Off the main thread, one at a time, and back on main only to ask.
+
+    Every script used to run on main, for the reason at the top of this file.
+    The cost was the whole app: a Chrome call holds its thread for as long as
+    Chrome takes to answer, which is up to twelve seconds while a page
+    navigates, and on main that is twelve seconds of a notch that cannot
+    draw, a ⌘K that cannot open and a microphone button that cannot be
+    pressed. A browser job is dozens of these a minute. That was most of
+    "it's lagging".
+
+    So scripts run on a serial queue of their own, one at a time exactly as
+    they did on main. The permission question is the one thing that needs
+    main, and it is only ever needed once: a script refused with -1743 (not
+    allowed) is run again on main, where macOS can show the question. After
+    that it is granted, and nothing comes back here again.
+  */
+  private static let queue = DispatchQueue(label: "grove.applescript", qos: .userInitiated)
+
+  /**
+    `retry: false` for polls. A poll that times out is asked again by its
+    caller a quarter of a second later; retrying it here as well turned a
+    two-second readiness check into five (two seconds, a pause, two more),
+    twice over, which is where a single click's "reading the page took 9.1s"
+    came from.
+  */
+  static func run(_ source: String, retry: Bool = true, done: @escaping (Bool, String) -> Void) {
+    attempt(source, again: retry, onMain: false, done: done)
   }
 
-  private static func attempt(_ source: String, again: Bool, done: @escaping (Bool, String) -> Void) {
-    DispatchQueue.main.async {
+  private static func attempt(_ source: String, again: Bool, onMain: Bool, done: @escaping (Bool, String) -> Void) {
+    (onMain ? DispatchQueue.main : queue).async {
       var error: NSDictionary?
       let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
       guard let error else {
-        done(true, result?.stringValue ?? "")
+        let out = result?.stringValue ?? ""
+        DispatchQueue.main.async { done(true, out) }
         return
       }
       let number = (error[NSAppleScript.errorNumber] as? Int) ?? 0
       let message = "\(error[NSAppleScript.errorMessage] ?? "")"
+      if number == -1743, !onMain {
+        // Not allowed, or not yet asked: only main can show the question.
+        attempt(source, again: again, onMain: true, done: done)
+        return
+      }
       if again, worthAnotherGo.contains(number) {
         Log.say("script: \(number) \(message.prefix(80)) — not ready, trying once more")
         // Long enough for an app that is launching to finish doing it, short
         // enough that nobody waiting on a pause notices the difference.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-          attempt(source, again: false, done: done)
+        (onMain ? DispatchQueue.main : queue).asyncAfter(deadline: .now() + 0.4) {
+          attempt(source, again: false, onMain: onMain, done: done)
         }
         return
       }
       Log.say("script: failed \(number) \(message)")
-      done(false, message)
+      DispatchQueue.main.async { done(false, message) }
     }
   }
 }

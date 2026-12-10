@@ -12,7 +12,8 @@ import { Icon, type IconName } from '@/components/icon';
 import { useAgent } from '@/context/agent';
 import { capabilities } from '@/lib/capabilities';
 import { useDevMode } from '@/lib/devMode';
-import { sendLook, startMac } from '@/lib/mac';
+import { sendLife, sendLook, startMac } from '@/lib/mac';
+import { loadLedger } from '@/lib/ledger';
 import { loadFacts, memoryData } from '@/lib/memory';
 import { entityLines, lately, loadLife, whoIsWho, type Life } from '@/lib/life';
 import { mannerDirective } from '@/lib/persona';
@@ -147,8 +148,13 @@ function OnTheField() {
           sendLook({ ...look, register, about: [memoryData(facts), life].filter(Boolean).join('\n\n').slice(0, 9000) })
         )
         .catch(() => sendLook(look));
-    send();
-    const every = setInterval(send, 10 * 60_000);
+    const ledger = () => void (uid && uid !== 'anon' ? loadLedger(uid).then(sendLife).catch(() => undefined) : undefined);
+    const both = () => {
+      send();
+      ledger();
+    };
+    both();
+    const every = setInterval(both, 10 * 60_000);
     return () => clearInterval(every);
   }, [persona.sky, persona.name, persona.manner, uid]);
 

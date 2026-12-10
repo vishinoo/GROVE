@@ -21,9 +21,12 @@
     phone → mac   hello {}                           settings {colour, label, stops, speed, warp, name, manner, voice, register, about?}
                   job {id, kind, args}               thought {id, kind, text}
                   said {heard, replied}              (a phone turn: the Mac's conversation for the sitting, and its GIFs)
+                  life {snapshot}                    (the ledger: people, promises, episodes, facts, goals; sealed here)
     mac → phone   welcome {mac}                      done {id, ok, spoken, state?, task?, detail?}
                   think {id, instruction, text}      news {what, state, said, task?, speak}
                   heard {said, replied}              fact {line, wrong}
+    web → mac     lifeget {id}                       (Noctus in a browser on the same account)
+    mac → web     life {id, snapshot, phone}
 
   "Connected" means heard from the phone in the last two and a half minutes;
   it says hello once a minute — about 90,000 messages a month, well inside
@@ -249,6 +252,16 @@ final class Link {
       onPaired?()
       return
     }
+    // Noctus in a browser, signed in to the same account, asking for the
+    // ledger this Mac keeps. It is not the phone, so it never marks the phone
+    // connected and never reaches a job.
+    if event == "broadcast", let inner = payload["payload"] as? [String: Any], (inner["from"] as? String) == "web" {
+      if (inner["t"] as? String) == "lifeget" {
+        Log.say("link: Noctus asked for the ledger")
+        broadcast(["t": "life", "id": inner["id"] as? String ?? "", "snapshot": Vault.load("life"), "phone": connected])
+      }
+      return
+    }
     guard event == "broadcast", let inner = payload["payload"] as? [String: Any], (inner["from"] as? String) == "phone" else { return }
     lastHeard = Date()
     setConnected(true)
@@ -344,6 +357,14 @@ final class Link {
         var out: [String: Any] = ["t": "done", "id": id, "ok": ok, "spoken": spoken]
         extra.forEach { out[$0.key] = $0.value }
         self?.deliver(out)
+      }
+    case "life":
+      // The phone's whole ledger — people, promises, what happened — kept
+      // sealed here so it lives on the Mac as well as the phone, and so
+      // Noctus has somewhere to read it from when the phone is in a pocket.
+      if let snapshot = m["snapshot"] as? String, !snapshot.isEmpty {
+        Vault.save(snapshot, as: "life")
+        Log.say("link: ledger kept (\(snapshot.count) chars)")
       }
     case "said":
       onSaid?((m["heard"] as? String) ?? "", (m["replied"] as? String) ?? "")

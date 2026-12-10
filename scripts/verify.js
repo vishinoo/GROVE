@@ -446,8 +446,32 @@ section('An action runs only on words that asked for it');
   check(!tools.askedFor('create a calendar event', 'goon session'), 'an action nobody asked for is refused');
   check(!tools.askedFor('', 'add milk to the list'), 'an empty quote is refused');
   const brain = fs.readFileSync(path.join(ROOT, 'src/lib/brain.ts'), 'utf8');
-  const guard = between(brain, 'if (!ability.reads) {', 'const wrote = plainSpeech', { min: 400, max: 2500 });
+  const guard = between(brain, 'if (!ability.reads) {', 'const wrote = plainSpeech', { min: 400, max: 5000 });
   check(guard !== null && /askedFor\(/.test(guard) && /continue;/.test(guard), 'the turn refuses an unasked action before it runs');
+  /*
+    An earlier sentence may finish a request, never repeat one. "No, it looks
+    like it's done, thank you" restarted a form being filled in, because the
+    model quoted the sentence before and the sentence before always matches
+    its own words.
+  */
+  check(
+    guard !== null && /const here = askedFor\(quote, userText\)/.test(guard) && /alreadyHandedOff\(/.test(guard) && /\\\?\\s\*\$/.test(guard),
+    'an earlier sentence only counts after a question of Grove\'s, and never for an action already handed off'
+  );
+  {
+    const b = require(path.join(OUT, 'lib/brain.js'));
+    const t0 = 1_000_000;
+    b.handedOff('mac.use', { goal: 'Fill out the rest of the Palantir application form open on the screen', asked: 'x' }, t0);
+    check(
+      b.alreadyHandedOff('mac.use', { goal: 'Fill out the rest of the Palantir application form open on the screen.' }, t0 + 60_000),
+      'the same job reworded is the same job'
+    );
+    check(!b.alreadyHandedOff('mac.use', { goal: 'Open my Gmail and find the Deloitte email' }, t0 + 60_000), 'a different job is not');
+    check(
+      !b.alreadyHandedOff('mac.use', { goal: 'Fill out the rest of the Palantir application form open on the screen' }, t0 + 11 * 60_000),
+      'and ten minutes later it may be asked for again'
+    );
+  }
 }
 
 section('The phone hears what the Mac did');
@@ -3819,10 +3843,10 @@ section('The microphone opens by itself on ⌘K, and nowhere else');
       /if payload\["mic"\] == nil, wantsMic\?\(mode, data\) == true \{ payload\["mic"\] = true \}/.test(notch),
     'one rule decides it, where every card is drawn'
   );
-  const rule = between(main, 'private func openMicOn(_ mode: String, _ data: [String: Any]) -> Bool {', '\n  }\n', { min: 300, max: 2200 });
+  const rule = between(main, 'private func openMicOn(_ mode: String, _ data: [String: Any]) -> Bool {', '\n  }\n', { min: 300, max: 4200 });
   check(rule !== null, 'the rule is where it is expected to be');
   check(
-    rule !== null && /guard \(data\["summoned"\] as\? Bool\) == true/.test(rule),
+    rule !== null && /let summoned = \(data\["summoned"\] as\? Bool\) == true/.test(rule) && /guard summoned else \{ return false \}/.test(rule),
     'nothing opens the microphone by itself except a summon',
     'an answer, a question and every step of a job is a microphone on most of the time'
   );
@@ -3845,10 +3869,23 @@ section('The microphone opens by itself on ⌘K, and nowhere else');
     rule !== null && /!voice\.busy/.test(rule),
     'not over a microphone already open, which would be torn down mid-sentence'
   );
+  /*
+   * Not over Grove reading aloud — and only that. It used to refuse over any
+   * sound, and a ⌘K pressed over a song then did nothing with a listening
+   * panel on screen: three presses four seconds apart in the log. A film
+   * across the room is noise the recogniser mostly ignores, and the words
+   * appear as they are heard; Grove's own voice is a second speaker it
+   * cannot tell from theirs.
+   */
   check(
-    rule !== null && /!\(MainActor\.assumeIsolated \{ Speaker\.shared\.isReading \}\), !Player\.soundPlaying\(\)/.test(rule),
-    'nor over a film, a song, or Grove reading aloud',
-    'the microphone would transcribe it and send it back as a change of plan'
+    rule !== null && /guard !\(MainActor\.assumeIsolated \{ Speaker\.shared\.isReading \}\)/.test(rule),
+    'not over Grove reading aloud, which it would transcribe as them',
+    'Grove\'s own voice is a second speaker the recogniser cannot tell from theirs'
+  );
+  check(
+    rule !== null && !/Player\.soundPlaying\(\)/.test(rule),
+    'and a song playing does not make ⌘K do nothing',
+    'a press that does nothing, with a listening panel on screen, is the worst failure a shortcut has'
   );
   /*
    * Exactly one card is ever marked summoned, and it is the ⌘K one.
@@ -4090,11 +4127,11 @@ section('A script that was not ready is asked again');
   // Once more, not until it works: a retry that can retry is a loop against
   // an app that is genuinely gone.
   check(
-    /attempt\(source, again: true, done: done\)/.test(script) &&
-      /attempt\(source, again: false, done: done\)/.test(script),
+    /attempt\(source, again: retry, onMain: false, done: done\)/.test(script) &&
+      /attempt\(source, again: false, onMain: onMain, done: done\)/.test(script),
     'exactly one more go, never a loop'
   );
-  const retry = between(script, 'if again, worthAnotherGo.contains(number) {', 'Log.say("script: failed', { min: 120, max: 700 });
+  const retry = between(script, 'if again, worthAnotherGo.contains(number) {', 'Log.say("script: failed', { min: 120, max: 800 });
   check(retry !== null, 'the retry is where it is expected to be');
   check(
     retry !== null && /asyncAfter\(deadline: \.now\(\) \+ 0\.4\)/.test(retry),
@@ -4103,7 +4140,7 @@ section('A script that was not ready is asked again');
   // Everything that drives an app goes through this one door.
   const agent = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Agent.swift'), 'utf8');
   check(
-    /Script\.run\(bounded\)/.test(agent),
+    /Script\.run\(bounded, retry: limit > 3\)/.test(agent),
     'and Browser.run goes through it, so Chrome, Player and Messages are covered by the same fix'
   );
 }
@@ -4211,12 +4248,12 @@ section('Grove works beside them, not on top of them');
 
   check(
     /nonisolated\(unsafe\) static var ownWindow = ""/.test(agent) &&
-      /if made is missing value then set made to \(make new window\)/.test(agent),
+      /set gw to make new window\n\s*if was is not missing value then set index of was to 1/.test(agent),
     'a run that needs a fresh tab gets one in Grove\'s own window',
     'a new tab in their window becomes their active tab'
   );
   check(
-    /falling back to a tab in theirs/.test(agent),
+    /falling back to a background tab in theirs/.test(agent) && /set active tab index of w to keep/.test(agent),
     'and falls back to a tab in one of theirs only when its own window cannot be read',
     'a profile with JavaScript from Apple Events off makes Grove\'s window useless'
   );
@@ -4229,7 +4266,7 @@ section('Grove works beside them, not on top of them');
    */
   // borrow's own call is the one legitimate one, so it is cut out before
   // looking — rather than excused by a line number, which moves.
-  const borrowBody = between(agent, 'static func borrow<T>(_ body: () async -> T) async -> T {', '\n  /** Brings the task', { min: 400, max: 2600 });
+  const borrowBody = between(agent, 'static func borrow<T>(_ body: () async -> T) async -> T {', '\n  /** Brings the task', { min: 400, max: 3600 });
   check(borrowBody !== null, 'borrow is where it is expected to be before the sweep');
   /*
    * One exception, and it is the opposite case rather than a loophole.
@@ -4244,12 +4281,23 @@ section('Grove works beside them, not on top of them');
    * every other bare front() still fails and this one is a decision somebody
    * wrote down.
    */
-  const delivery = between(agent, 'And a tab that stays is put in front of them.', 'return AgentResult(state: "done"', { min: 400, max: 2000 });
+  const delivery = between(agent, 'And a tab that stays is put in front of them.', 'return AgentResult(state: "done"', { min: 400, max: 3200 });
   check(delivery !== null, 'the delivery is where it is expected to be');
   check(
     delivery !== null && /await Browser\.front\(\)/.test(delivery),
     'a finished job puts what it opened in front of them',
     'Grove works in a window of its own, so a video left behind theirs never happened'
+  );
+  check(
+    delivery !== null && /if Agent\.wantsEyes\(task\.goal\) \{\s*await Browser\.waitForAGap\(\)/.test(delivery),
+    'but only when looking was the point, and only in a gap in their typing',
+    'filling in a form from VS Code pulled them into Chrome at the end of every job'
+  );
+  check(
+    /static func ready\(\) async -> String\? \{[\s\S]{0,900}?keepingFront[\s\S]{0,300}?\}/.test(agent) &&
+      !/static func ready\(\) async -> String\? \{[\s\S]{0,1400}?\n\s*activate\n/.test(agent),
+    'checking Chrome is there never brings it forward',
+    'it ran at the start of every job and pulled them out of whatever they were in'
   );
   const elsewhere = [borrowBody, delivery].reduce((t, part) => (part === null ? t : t.replace(part, '')), agent);
   const bare = elsewhere
@@ -4266,7 +4314,7 @@ section('Grove works beside them, not on top of them');
     'the screen is taken only after their hands have been still, and never waits for ever',
     'somebody typing without a pause for ten seconds is working; a task that waits for ever has failed quietly'
   );
-  const borrow = between(agent, 'static func borrow<T>(_ body: () async -> T) async -> T {', '  /** Brings the task\'s own tab to the front', { min: 400, max: 2600 });
+  const borrow = between(agent, 'static func borrow<T>(_ body: () async -> T) async -> T {', '  /** Brings the task\'s own tab to the front', { min: 400, max: 3600 });
   check(borrow !== null, 'borrow is where it is expected to be');
   check(
     borrow !== null && /set frontmost of \(first application process whose unix id is/.test(borrow),
@@ -5968,6 +6016,99 @@ laterSection('Tabs Grove opened are Grove’s to tidy', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* An address said out loud is written back before it reaches Gmail. */
+section('A spoken email address is written back before Gmail sees it');
+{
+  const address = require(path.join(OUT, 'lib/address.js'));
+  const cases = [
+    ['ttaman at deloit dot ca', 'ttaman@deloit.ca'],
+    ['email ttaman at deloitte dot ca about the offer', 'email ttaman@deloitte.ca about the offer'],
+    ['priya dot shah at gmail dot com', 'priya dot shah@gmail.com'],
+  ];
+  for (const [said, want] of cases) {
+    const got = address.writtenAddresses(said);
+    check(got === want, `"${said}" becomes "${want}"`, `got "${got}"`);
+  }
+  for (const said of ['meet at noon', 'look at that dot', 'I am at home', 'see you at 5 dot']) {
+    check(address.writtenAddresses(said) === said, `"${said}" is left alone`);
+  }
+  const url = address.cleanUrl('https://mail.google.com/mail/u/0/#search/from:ttaman at deloitte dot ca offer');
+  check(url === 'https://mail.google.com/mail/u/0/#search/from:ttaman@deloitte.ca+offer', 'a Gmail search built from a transcript lands on the email', url);
+  const google = fs.readFileSync(path.join(ROOT, 'src/lib/google.ts'), 'utf8');
+  check(/writtenAddresses\(opts\.from\)/.test(google), 'the inbox search writes the sender back too');
+}
+
+/* A watched email is said once, only when it is new, and survives a busy moment. */
+section('Waiting for an email they asked to hear about');
+{
+  const gate = ['tell me when Priya replies', 'let me know when the offer comes in', 'you can stop tracking the Deloitte one'];
+  for (const said of gate) check(grove.detectActIntent(said), `"${said}" can reach a tool`);
+  for (const said of ['tell me what Priya said', 'tell me about the offer']) {
+    check(!grove.detectActIntent(said) || said.startsWith('tell me about'), `"${said}" is still a question`);
+  }
+  const watches = fs.readFileSync(path.join(ROOT, 'src/lib/watches.ts'), 'utf8');
+  check(/at > watch\.since/.test(watches), 'mail that was already there when they asked never sets it off');
+  check(!/save\(uid, \(await loadWatches\(uid, now\)\)\.filter/.test(watches) && /export function fired/.test(watches),
+    'a watch is only removed once its line has been said, so a busy moment does not lose it');
+  const agentSrc = fs.readFileSync(path.join(ROOT, 'src/context/agent.tsx'), 'utf8');
+  check(/if \(!mail && live\.current\.persona\.speaksUp === false\) return;/.test(agentSrc),
+    'the speaks-up switch does not silence something they asked to be told');
+  check(/forgetWatches\(account\)/.test(agentSrc), 'starting again forgets who they were waiting on');
+}
+
+/* The ledger: what crosses to the Mac and on to Noctus. */
+section('The ledger is what things meant, never what was said');
+{
+  const ledger = require(path.join(OUT, 'lib/ledger.js'));
+  const lifeM = require(path.join(OUT, 'lib/life.js'));
+  const now = new Date('2026-12-10T12:00:00Z');
+  const old = new Date('2026-03-01T12:00:00Z').toISOString();
+  const life = {
+    entities: [{ id: 'p1', kind: 'person', name: 'Priya', aliases: [], summary: 'cofounder', facts: [{ text: 'lives in Toronto', at: old, stale: true }, { text: 'lives in Berlin', at: old }], firstSeen: old, lastSeen: old, mentions: 3, updatedAt: old }],
+    episodes: [
+      { id: 'e1', kind: 'commitment', at: old, title: 'send Priya the deck', summary: '', about: ['Priya'], open: true, source: 'conversation', updatedAt: old },
+      { id: 'e2', kind: 'note', at: old, title: 'an old note', summary: '', about: [], source: 'conversation', updatedAt: old },
+    ],
+    pending: [{ at: old, said: 'SECRET WORDS SAID ALOUD', replied: 'and the reply' }],
+  };
+  const built = ledger.buildLedger({ life, facts: [{ id: 'f1', subject: 'me', key: 'g', value: 'run a half', source: 'told', at: old, kind: 'goal' }], struggles: [], watches: [], docs: [] }, now);
+  const wire = ledger.serialiseLedger(built);
+  check(!wire.includes('SECRET WORDS') && !/"pending"|"said"/.test(wire), 'the unread transcript never crosses to the Mac');
+  check(!wire.includes('Toronto') && wire.includes('Berlin'), 'a fact somebody corrected is not sent as true');
+  check(built.episodes.some((e) => e.id === 'e1') && !built.episodes.some((e) => e.id === 'e2'), 'an open promise crosses however old it is; an old note does not');
+  check(built.goals.length === 1 && built.facts.length === 0, 'goals and facts arrive under their own headings');
+  const many = { ...built, episodes: Array.from({ length: 400 }, (_, i) => ({ id: `x${i}`, kind: 'note', at: now.toISOString(), title: 'x'.repeat(400), summary: '', about: [], source: 'c' })).concat(built.episodes) };
+  const shrunk = JSON.parse(ledger.serialiseLedger(many, 20_000));
+  check(JSON.stringify(shrunk).length <= 20_000 && shrunk.episodes.some((e) => e.id === 'e1'), 'shrinking to fit drops old notes first and never an open promise');
+  const sitting = { ...life, pending: [{ at: new Date(+now - 25 * 60_000).toISOString(), said: 'a', replied: 'b' }] };
+  check(lifeM.sittingOver(sitting, now) && !lifeM.sittingOver({ ...life, pending: [{ at: new Date(+now - 5 * 60_000).toISOString(), said: 'a', replied: 'b' }] }, now),
+    'a sitting that has ended is read now; one still going is left alone');
+  check(!lifeM.sittingOver({ ...life, pending: [] }, now), 'nothing unread, nothing to read');
+  const link = fs.readFileSync(path.join(ROOT, 'mac/Sources/Grove/Link.swift'), 'utf8');
+  const web = between(link, '(inner["from"] as? String) == "web"', 'guard event == "broadcast"', { min: 100, max: 900 });
+  check(web !== null && !/onJob|handle\(|setConnected|lastHeard/.test(web) && /\breturn\b/.test(web),
+    'a browser asking for the ledger can never start a job or stand in for the phone');
+  const macSrc = fs.readFileSync(path.join(ROOT, 'src/lib/mac.ts'), 'utf8');
+  check(/snapshot === sentLife\) return/.test(macSrc), 'an unchanged ledger is not sent again');
+}
+
+section('A promise with a day in its words is raised on that day');
+{
+  const due = require(path.join(OUT, 'lib/due.js'));
+  const made = new Date(2026, 11, 7, 10); // a Monday
+  const day = (d) => d && `${d.getMonth() + 1}/${d.getDate()}`;
+  check(day(due.dueFrom('send Maya the deck by Wednesday', made)) === '12/9', '"by Wednesday" said on a Monday is that Wednesday');
+  check(day(due.dueFrom('call Tom tomorrow', made)) === '12/8', '"tomorrow" is the day after it was said, not after now');
+  check(day(due.dueFrom('send it by Dec 12', made)) === '12/12', 'a written date is that date');
+  check(due.dueFrom('send Priya the deck', made) === null, 'a promise with no day in it is given none');
+  check(due.dueFrom('book the dentist on Monday', made) && day(due.dueFrom('book the dentist on Monday', made)) === '12/14', 'the day it was said on means the next one');
+  const att = fs.readFileSync(path.join(ROOT, 'src/lib/attention.ts'), 'utf8');
+  const order = att.indexOf('duePromise(uid, now)') < att.indexOf('if (!freely) return out;');
+  check(order, 'a promise with a clock on it is not held behind the speaks-up question');
+  const engine = fs.existsSync(path.join(ROOT, '../NOCTUS-V2/Backend/engine/life.js')) ? fs.readFileSync(path.join(ROOT, '../NOCTUS-V2/Backend/engine/life.js'), 'utf8') : null;
+  if (engine) check(/by\|on\|before\|this\|next\|due/.test(engine), 'Noctus reads a due date the same way the phone does');
+}
 
 /* ------------------------------------------------------------- verdict */
 

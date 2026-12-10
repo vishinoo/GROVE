@@ -187,7 +187,7 @@ const BARE_YES =
  * add for the usual reason: everything irreversible they can reach stops for
  * a press of its own.
  */
-const VERBS = String.raw`make|create|build|draft|write|plan|book|schedule|send|order|buy|find|check|update|add|put|move|cancel|remind|track|log|sync|generate|prepare|set up|play|read|brief|tell me about|email|text|message|call|switch to|switch into|go into|turn on|turn off|open|handle|push|reschedule|delay|shift|dim|start|stop|queue|skip|pause|resume|let .{2,20} know|give me|reply|respond|answer|forward|let'?s go|take me|drive me|directions|navigate|which way|delete|remove|take|summari[sz]e|catch me up|recap|digest|remember|note|jot|keep in mind|don'?t let me forget|tick|mark|ring|dial|complete|finished|get me|order|uber|book me|share|capture|focus(?: on)?|jot|forget|set|talk me out of|close|shut|tidy(?: up)?|clean up|get rid of`;
+const VERBS = String.raw`make|create|build|draft|write|plan|book|schedule|send|order|buy|find|check|update|add|put|move|cancel|remind|track|log|sync|generate|prepare|set up|play|read|brief|tell me about|email|text|message|call|switch to|switch into|go into|turn on|turn off|open|handle|push|reschedule|delay|shift|dim|start|stop|queue|skip|pause|resume|let .{2,20} know|give me|reply|respond|answer|forward|let'?s go|take me|drive me|directions|navigate|which way|delete|remove|take|summari[sz]e|catch me up|recap|digest|remember|note|jot|keep in mind|don'?t let me forget|tick|mark|ring|dial|complete|finished|get me|order|uber|book me|share|capture|focus(?: on)?|jot|forget|set|talk me out of|close|shut|tidy(?: up)?|clean up|get rid of|tell me when|let me know|keep an eye(?: out| on)?|watch (?:for|out)|look out for`;
 
 /** "hey Grove, please …" — anything that can precede an instruction. */
 /**
@@ -213,6 +213,13 @@ const IMPERATIVE = new RegExp(`^\\s*${ADDRESS}(?:${VERBS})\\b`, 'i');
 /** "Can you do it for me", and nothing looser than that. */
 const DO_IT_FOR_ME =
   /\bcan you (?:please )?(?:just )?do (?:it|this|that|the \w[\w '-]{0,30}) for me\b/i;
+
+/**
+ * "You can stop tracking that one" is permission given as an instruction:
+ * addressed to Grove, verb second. The question tests would never see it, and
+ * the imperative test wants the verb first.
+ */
+const PERMITTED_COMMAND = new RegExp(`^\\s*${ADDRESS}(?:you can|you could|feel free to)\\s+(?:${VERBS})\\b`, 'i');
 
 const POLITE_COMMAND = new RegExp(
   `^\\s*${ADDRESS}(?:can|could|will|would)\\s+you\\s+(?:please\\s+)?(?:${VERBS})\\b`,
@@ -424,6 +431,10 @@ export function detectActIntent(text: string): boolean {
   // Addressed to Grove and carrying a verb: an instruction, question mark or
   // not. Checked before the question tests, which would otherwise refuse it.
   if (POLITE_COMMAND.test(t)) return true;
+  if (PERMITTED_COMMAND.test(t)) return true;
+  // "Tell me when Priya replies" opens like a question ("tell me what...")
+  // and is a request to be told later. The word after decides.
+  if (/^\s*(?:tell me|let me know)\s+(?:when|as soon as|once|if|the moment)\b/i.test(t)) return true;
   if (QUESTION_OPENERS.test(t)) return false;
   if (t.endsWith('?')) return false;
   return IMPERATIVE.test(t);

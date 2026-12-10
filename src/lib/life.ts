@@ -688,6 +688,23 @@ export function addPending(life: Life, said: string, replied: string, now = new 
   };
 }
 
+/**
+ * A conversation that has stopped, and whose turns have not been read yet.
+ *
+ * A dozen turns is the right batch for cost and the wrong one for memory: a
+ * sitting of three sentences — walking into an office, mentioning who you are
+ * meeting and what you promised them — sat unread until enough other turns
+ * piled up behind it, sometimes a day later, and until then nothing knew it.
+ * The end of a sitting is the natural moment to read it: the same thirty
+ * minutes that starts a new conversation (agent.tsx), checked from the loop
+ * that already runs every ninety seconds, so one model call per sitting.
+ */
+export const SITTING_OVER_MS = 20 * 60_000;
+export function sittingOver(life: Life, now = new Date()): boolean {
+  const last = life.pending[life.pending.length - 1]?.at;
+  return !!last && now.getTime() - new Date(last).getTime() > SITTING_OVER_MS;
+}
+
 export function readyToConsolidate(life: Life, now = new Date()): boolean {
   if (life.pending.length >= CONSOLIDATE_AFTER) return true;
   // A quiet day still gets read: a handful of turns more than six hours old.

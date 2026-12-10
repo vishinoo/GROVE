@@ -1140,8 +1140,20 @@ final class Agent {
             above is the same judgement from the other side — one hides what
             was only a means, this shows what was the point.
           */
-          await Browser.front()
-          _ = await Browser.run("tell application \"Google Chrome\" to activate")
+          /*
+            But only when looking was the point. "Play the trailer" and "open
+            TradingView" are fetched to be seen. "Fill in the application",
+            "ask ChatGPT" and "add it to the cart" are work done for them, and
+            pulling them out of VS Code to show it is exactly the "it keeps
+            randomly opening Chrome" this window exists to stop. That work
+            stays in Grove's window, a click away, and the reply says where.
+            And never mid-sentence: it waits for a gap like any other take.
+          */
+          if Agent.wantsEyes(task.goal) {
+            await Browser.waitForAGap()
+            await Browser.front()
+            _ = await Browser.run("tell application \"Google Chrome\" to activate")
+          }
         }
         return AgentResult(state: "done", spoken: claim.isEmpty ? "Done on your Mac." : claim, task: task.id, detail: page.url)
       default:
@@ -1238,6 +1250,8 @@ final class Agent {
   /** What a form job is, riding above the goal. */
   static let formNote = """
   This is a form to fill in for them, and doing it is the job: not describing it, not asking them for each answer, not handing it to someone else. Fill every field you can from what you know about them below, the goal and the page. Use draft for every open question. Gather only what you cannot possibly know into one ask at the end, then confirm on the final Submit or Apply. A long form takes many moves; keep going.
+  Voluntary self-identification (gender, race or ethnicity, veteran status, disability, sexual orientation) is theirs to state, not yours to infer: choose the option that declines to answer ("I don't wish to answer", "Decline to self-identify") unless what you know about them below states it outright. Never guess one from a name or anything else.
+  A field already showing an answer is done: never set it again or change it, unless it is plainly wrong for them. Changing an answer you already gave is how one form said two different things about the same person.
   """
 
   /**
@@ -1248,6 +1262,35 @@ final class Agent {
     invented internship or grade is not embarrassing but dishonest, under
     their name, to somebody deciding about them.
   */
+  /**
+    Whether a job was asked for so that something could be looked at.
+
+    Played, watched, opened, shown, pulled up, put on: the thing on the page
+    is the point, and leaving it behind their window means nothing seemed to
+    happen. Everything else is work done on their behalf, which they can look
+    at when they choose. A whole word at the start of the goal, never a
+    substring: "display" is not "play".
+  */
+  static func wantsEyes(_ goal: String) -> Bool {
+    let g = goal.lowercased()
+    return g.range(of: #"^\W*(?:please\s+)?(?:play|watch|open|show|pull up|bring up|put on|load|start|go to|navigate to|take me to|look at)\b"#, options: .regularExpression) != nil
+  }
+
+  /**
+    Today, for a model that has no clock.
+
+    The mover filled a form's "Date" with 12/14/2026 on the ninth: nothing it
+    was sent said what day it was, so it wrote a plausible one. A signature
+    date on an application is the one field where a guess is a false
+    statement under their name. Both forms, because a form may want either.
+  */
+  static func now() -> String {
+    let d = Date()
+    let long = DateFormatter.localizedString(from: d, dateStyle: .full, timeStyle: .short)
+    let f = DateFormatter(); f.dateFormat = "MM/dd/yyyy"
+    return "\(long), \(f.string(from: d))"
+  }
+
   static func draft(question: String, limit: String, goal: String, page: Browser.Page, profile: String) async -> String? {
     let system = """
     You write one answer on a form for the person below, in the first person, as them: an application, a sign-up, a questionnaire. Plain, specific, confident, and in a real person's voice — not a cover-letter template and never generic praise of the company.
@@ -1255,7 +1298,7 @@ final class Agent {
     Fit the limit when one is given; otherwise about 120 to 200 words for an essay question and one line for a short one. No markdown, no headings, no quotes around it, no placeholders in brackets.
     Reply as JSON: {"text":"..."}
     """
-    let user = "The question on the form: \(question)\(limit.isEmpty ? "" : "\nLimit: \(limit)")\nWhat they asked for: \(goal)\n\nAbout them:\n\(profile.isEmpty ? "(nothing known)" : String(profile.prefix(9000)))\n\nThe page (\(page.title), \(page.url)):\n\(page.text.prefix(7000))"
+    let user = "Now: \(Agent.now())\nThe question on the form: \(question)\(limit.isEmpty ? "" : "\nLimit: \(limit)")\nWhat they asked for: \(goal)\n\nAbout them:\n\(profile.isEmpty ? "(nothing known)" : String(profile.prefix(9000)))\n\nThe page (\(page.title), \(page.url)):\n\(page.text.prefix(7000))"
     for model in ["gemini-flash-latest", ""] {
       if let raw = await Thinking.call(system: system, user: user, temperature: 0.4, model: model.isEmpty ? nil : model, tokens: 2000),
          let text = Thinking.parsed(raw)?["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1489,6 +1532,7 @@ final class Agent {
     \(recent.isEmpty ? "" : "Just before this, on their Mac (carry on from it):\n\(recent)\n")
     \(learned.isEmpty ? "" : "What you have learned before (from earlier tasks; trust it):\n\(learned)\n")
     \(note.isEmpty ? "" : "About this job, which overrides anything below that disagrees with it:\n\(note)\n")
+    Now: \(Agent.now()) (a date field asking for today is this date; never make one up)
     Goal: \(goal)
     \(plan.isEmpty ? "" : "Your plan: \(plan)\n")
     So far:
@@ -1738,7 +1782,7 @@ enum Browser {
   */
   static func run(_ source: String, limit: Int = 12) async -> (Bool, String) {
     let bounded = "with timeout of \(limit) seconds\n\(source)\nend timeout"
-    return await withCheckedContinuation { c in Script.run(bounded) { ok, out in c.resume(returning: (ok, out)) } }
+    return await withCheckedContinuation { c in Script.run(bounded, retry: limit > 3) { ok, out in c.resume(returning: (ok, out)) } }
   }
 
   static func quoted(_ s: String) -> String {
@@ -1754,13 +1798,20 @@ enum Browser {
     which says so in its own words.
   */
   static func ready() async -> String? {
-    let (ok, out) = await run("""
-    tell application "Google Chrome"
-      activate
-      if (count of windows) is 0 then make new window
-      return URL of active tab of front window
-    end tell
-    """)
+    /*
+      Never `activate`. This check runs at the start of every job, and it used
+      to bring Chrome to the front each time: ask for something from VS Code
+      and you were in Chrome before anything had happened, for a job that
+      needed nothing in front at all. Asking Chrome a question launches it if
+      it has to, and the front goes straight back if launching took it.
+    */
+    let (ok, out) = await Backstage.keepingFront {
+      await run("""
+      tell application "Google Chrome"
+        return (count of windows) as string
+      end tell
+      """)
+    }
     if ok { return nil }
     let said = out.lowercased()
     if said.contains("not allowed") || said.contains("not authori") || said.contains("permission") {
@@ -1839,7 +1890,8 @@ enum Browser {
   static func go(_ url: String) async {
     var s = url.trimmingCharacters(in: .whitespaces)
     if !s.contains("://") { s = "https://" + s }
-    _ = await run("tell application \"Google Chrome\" to set URL of \(tab) to \(quoted(s))")
+    let (went, said) = await run("tell application \"Google Chrome\" to set URL of \(tab) to \(quoted(s))")
+    if !went, said.contains("tab id") { tabGone = true; return }
     await readable()
   }
 
@@ -1852,7 +1904,7 @@ enum Browser {
   static func readable(within seconds: Double = 5) async {
     let until = Date().addingTimeInterval(seconds)
     try? await _Concurrency.Task.sleep(nanoseconds: 250_000_000)
-    while Date() < until {
+    while Date() < until, !tabGone {
       let state = await js("document.readyState+'|'+(document.body?document.body.innerText.length:0)", limit: 2)
       let bits = state.split(separator: "|")
       if bits.count == 2, bits[0] != "loading", (Int(bits[1]) ?? 0) > 150 { break }
@@ -1871,7 +1923,7 @@ enum Browser {
     _ = await js("(function(){window.__groveQuiet=0;if(window.__groveQ)window.__groveQ.disconnect();window.__groveQ=new MutationObserver(function(m){window.__groveQuiet+=m.length;});window.__groveQ.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});return 'ok';})()")
     let until = Date().addingTimeInterval(seconds)
     var last = -1, still = 0
-    while Date() < until {
+    while Date() < until, !tabGone {
       try? await _Concurrency.Task.sleep(nanoseconds: 150_000_000)
       let here = await js("location.href", limit: 2)
       if here != start && here != "error" { await readable(within: max(1, until.timeIntervalSinceNow + 1.5)); return }
@@ -1886,7 +1938,19 @@ enum Browser {
     another Chrome window — another profile, where JavaScript from Apple
     Events was off — and every read after that was refused mid-Wordle.
   */
-  static var tab = "active tab of front window"
+  static var tab = "active tab of front window" { didSet { tabGone = false } }
+
+  /**
+    The task's tab has been closed, so nothing more can be asked of it.
+
+    Every wait polls the tab several times a second, and a closed tab answers
+    each poll with an error rather than a page — so once it was gone, one
+    "go" sat out its whole deadline asking twenty times a second, and the log
+    filled with "Can't get tab id" at a rate of one every quarter second. The
+    waits now stop on the first such answer, and the step after them notices
+    the tab is gone and replaces it.
+  */
+  nonisolated(unsafe) static var tabGone = false
 
   /**
     Grove's own Chrome window, made once and kept.
@@ -1983,85 +2047,106 @@ enum Browser {
     }
   }
 
+  /**
+    A tab for a task, in Grove's own Chrome window, kept behind theirs.
+
+    It used to be a tab in **their** window, made active the moment it was
+    made. So the page they were reading was swapped for Grove's in front of
+    them, switching back to their own tab left Grove's work hidden, and
+    closing what looked like a stray tab killed the job — one YouTube job lost
+    its tab four times in thirty seconds. Working beside somebody means not
+    working in their window at all.
+
+    So Grove has a window of its own, made behind whatever is in front and
+    kept between tasks. Its tab is the active one there, which matters: a tab
+    Chrome has never shown defers its video and throttles its timers, and an
+    active tab in a window behind others does neither. Their tabs are never
+    touched, they can switch between them freely, and Grove's work carries on
+    in its own window, there to look at whenever they want to.
+
+    A new window inherits the profile of the one in front, and a profile with
+    JavaScript from Apple Events switched off cannot be read. Then, and only
+    then, it falls back to a tab in a window that can be read, added in the
+    background with their active tab put back.
+  */
   static func newTab() async {
-    // Not with the screen borrowed: borrowing brings Chrome to the front on
-    // purpose, which is right for a real click and wrong for opening a tab —
-    // it pulled them out of VS Code into Chrome for a job that needed
-    // nothing in front. Opening a tab needs no focus at all; if Chrome
-    // comes forward anyway (a new window does), the front goes straight back.
     let (ok, out) = await Backstage.keepingFront {
       await run("""
       tell application "Google Chrome"
-        -- Their own window, front first, as a tab beside theirs: a window of
-        -- Grove's own was one more thing to find and close.
-        set made to missing value
-        repeat with c in windows
+        set was to missing value
+        if (count of windows) > 0 then set was to front window
+        set gw to missing value
+        if "\(ownWindow)" is not "" then
+          try
+            set gw to window id \(ownWindow.isEmpty ? "0" : ownWindow)
+            get id of gw
+          on error
+            set gw to missing value
+          end try
+        end if
+        if gw is missing value then
+          set gw to make new window
+          if was is not missing value then set index of was to 1
           try
             with timeout of 3 seconds
-              execute active tab of c javascript "1"
+              execute active tab of gw javascript "1"
             end timeout
-            set made to c
-            exit repeat
           on error msg
-            if msg does not contain "turned off" then
-              set made to c
-              exit repeat
+            if msg contains "turned off" then
+              close gw
+              return "noscript"
             end if
           end try
-        end repeat
-        if made is missing value then set made to (make new window)
-        try
-          with timeout of 3 seconds
-            execute active tab of made javascript "1"
-          end timeout
-          if (count of tabs of made) is 1 and (URL of active tab of made) is in {"chrome://newtab/", "about:blank", ""} then
-            return ((id of made) as string) & "," & ((id of active tab of made) as string)
-          end if
-          set t to make new tab at end of tabs of made
-          return ((id of made) as string) & "," & ((id of t) as string)
-        on error msg
-          if msg contains "turned off" then return "noscript"
-          set t to make new tab at end of tabs of made
-          return ((id of made) as string) & "," & ((id of t) as string)
-        end try
+          return ((id of gw) as string) & "," & ((id of active tab of gw) as string)
+        end if
+        if (count of tabs of gw) is 1 and (URL of active tab of gw) is in {"chrome://newtab/", "about:blank", ""} then
+          return ((id of gw) as string) & "," & ((id of active tab of gw) as string)
+        end if
+        set t to make new tab at end of tabs of gw
+        if was is not missing value then
+          if (id of was) is not (id of gw) then set index of was to 1
+        end if
+        return ((id of gw) as string) & "," & ((id of t) as string)
       end tell
       """)
     }
     if ok, out != "noscript" {
       let ids = out.split(separator: ",")
       if ids.count == 2 {
+        if ownWindow != String(ids[0]) { Log.say("agent: working in Grove's own Chrome window, behind theirs") }
         ownWindow = String(ids[0])
         tab = "tab id \(ids[1]) of window id \(ids[0])"
         try? await _Concurrency.Task.sleep(nanoseconds: 300_000_000)
         return
       }
     }
-    // Grove's own window cannot be read — the profile it inherited has
-    // JavaScript from Apple Events off. A tab in one that can be read is
-    // worse for them and better than not working.
-    Log.say("agent: Grove's own window is unreadable, falling back to a tab in theirs")
+    Log.say("agent: Grove's own window is unreadable, falling back to a background tab in theirs")
     ownWindow = ""
-    let (ok2, out2) = await run("""
-    tell application "Google Chrome"
-      set w to front window
-      repeat with c in windows
-        try
-          with timeout of 3 seconds
-            execute active tab of c javascript "1"
-          end timeout
-          set w to c
-          exit repeat
-        on error msg
-          if msg does not contain "turned off" then
+    let (ok2, out2) = await Backstage.keepingFront {
+      await run("""
+      tell application "Google Chrome"
+        set w to front window
+        repeat with c in windows
+          try
+            with timeout of 3 seconds
+              execute active tab of c javascript "1"
+            end timeout
             set w to c
             exit repeat
-          end if
-        end try
-      end repeat
-      set t to make new tab at end of tabs of w
-      return ((id of w) as string) & "," & ((id of t) as string)
-    end tell
-    """)
+          on error msg
+            if msg does not contain "turned off" then
+              set w to c
+              exit repeat
+            end if
+          end try
+        end repeat
+        set keep to active tab index of w
+        set t to make new tab at end of tabs of w
+        set active tab index of w to keep
+        return ((id of w) as string) & "," & ((id of t) as string)
+      end tell
+      """)
+    }
     let ids = out2.split(separator: ",")
     tab = ok2 && ids.count == 2 ? "tab id \(ids[1]) of window id \(ids[0])" : "active tab of front window"
     try? await _Concurrency.Task.sleep(nanoseconds: 300_000_000)
@@ -2221,6 +2306,14 @@ enum Browser {
 
   static func borrow<T>(_ body: () async -> T) async -> T {
     let was = NSWorkspace.shared.frontmostApplication
+    // Which of their Chrome windows was on top, if Chrome was where they were.
+    // `front()` raises Grove's own window to make a real click land, and
+    // giving Chrome back without this left Grove's window over theirs.
+    var theirWindow = ""
+    if was?.bundleIdentifier == "com.google.Chrome" {
+      let (ok, id) = await run("tell application \"Google Chrome\" to get id of front window", limit: 3)
+      if ok { theirWindow = id.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
     await waitForAGap()
     /*
       Hand the keyboard back before taking the screen.
@@ -2254,6 +2347,9 @@ enum Browser {
       which would mean a permission prompt per app the first time Grove ever
       gave the screen back.
     */
+    if !theirWindow.isEmpty, theirWindow != ownWindow {
+      _ = await run("tell application \"Google Chrome\" to set index of window id \(theirWindow) to 1", limit: 3)
+    }
     if let was, was.bundleIdentifier != Bundle.main.bundleIdentifier, !was.isTerminated {
       _ = await run("tell application \"System Events\" to set frontmost of (first application process whose unix id is \(was.processIdentifier)) to true")
       try? await _Concurrency.Task.sleep(nanoseconds: 120_000_000)
@@ -2403,8 +2499,12 @@ enum Browser {
   }
 
   static func js(_ code: String, limit: Int = 12) async -> String {
+    if tabGone { return "error" }
     let (ok, out) = await run("tell application \"Google Chrome\" to execute \(tab) javascript \(quoted(code))", limit: limit)
-    if !ok { lastError = out }
+    if !ok {
+      lastError = out
+      if out.contains("get tab id") || out.contains("set tab id") || out.contains("get window id") { tabGone = true }
+    }
     return ok ? out : "error"
   }
   /** The last thing Chrome said when it refused. */

@@ -278,6 +278,45 @@ function contextFor(
 }
 
 /** The conversation so far, in the shape a tool conversation expects. */
+/**
+ * Actions handed to the turn lately, so an earlier sentence cannot run one twice.
+ *
+ * Compared by what the action does, not by how it was quoted: the ability and
+ * the words of its arguments, with a little slack, because a replay comes back
+ * reworded ("...open on the screen." with a full stop the second time).
+ */
+const HANDED_OFF_MS = 10 * 60_000;
+const handed: { id: string; words: Set<string>; at: number }[] = [];
+
+function argWords(args: Record<string, unknown>): Set<string> {
+  return new Set(
+    Object.entries(args)
+      .filter(([k]) => k !== ASKED_ARG && k !== 'confirmed')
+      .map(([, v]) => String(v ?? ''))
+      .join(' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2)
+  );
+}
+
+export function alreadyHandedOff(id: string, args: Record<string, unknown>, now = Date.now()): boolean {
+  const mine = argWords(args);
+  return handed.some((h) => {
+    if (h.id !== id || now - h.at > HANDED_OFF_MS) return false;
+    const union = new Set([...mine, ...h.words]);
+    if (union.size === 0) return true;
+    const shared = [...mine].filter((w) => h.words.has(w)).length;
+    return shared / union.size >= 0.7;
+  });
+}
+
+export function handedOff(id: string, args: Record<string, unknown>, now = Date.now()): void {
+  handed.push({ id, words: argWords(args), at: now });
+  while (handed.length > 20 || (handed[0] && now - handed[0].at > HANDED_OFF_MS)) handed.shift();
+}
+
 function historyFor(history: Turn[]): ToolHistory {
   // An empty turn is not a turn. The model reads one as a request that was
   // never answered, and answers it again.
@@ -885,7 +924,33 @@ async function runTurn(
         const quote = String(args[ASKED_ARG] ?? '');
         delete args[ASKED_ARG];
         const earlier = history.filter((t) => t.role === 'user').slice(-2).map((t) => t.text).join(' ');
-        if (!askedFor(quote, `${userText} ${earlier}`)) {
+        const here = askedFor(quote, userText);
+        /*
+          Words from an earlier sentence finish a request; they never repeat one.
+
+          The two sentences before are allowed so that "at 5", answering "what
+          time?", can finish the request it belongs to. That is the only thing
+          they were for, and allowing them unconditionally made every later
+          sentence able to replay the last job: "no, it looks like it's done,
+          thank you" restarted a form that was already being filled in, and
+          "yeah let's do it", said to an offer about email, ran the job before
+          it and then the email. The model quotes the earlier sentence, and an
+          earlier sentence always matches its own words.
+
+          So an earlier sentence counts only when Grove's last line was a
+          question (an earlier sentence can only be finished by an answer), when
+          nothing in this turn is anchored in what was just said (a sentence
+          about its own thing is not finishing anything), and when the same
+          action has not already been handed off in the last ten minutes.
+        */
+        const lastLine = [...history].reverse().find((t) => t.role !== 'user')?.text.trim() ?? '';
+        const finishing =
+          !here &&
+          /\?\s*$/.test(lastLine) &&
+          !turn.calls.some((c) => askedFor(String((c.args as Record<string, unknown> | undefined)?.[ASKED_ARG] ?? ''), userText)) &&
+          !alreadyHandedOff(ability.id, args) &&
+          askedFor(quote, `${userText} ${earlier}`);
+        if (!here && !finishing) {
           results.push({
             name: call.name,
             result: {
@@ -928,6 +993,7 @@ async function runTurn(
           // that asked for that step. The model quotes the whole thing.
           userText
         );
+        handedOff(ability.id, args);
         return {
           text: said,
           ability: musicAbility,

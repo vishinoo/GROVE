@@ -59,7 +59,9 @@ import { isSpeaking, speak, stopSpeaking } from '@/lib/speak';
 import * as memory from '@/lib/memory';
 import * as life from '@/lib/life';
 import { dueToday, whatMatters, nextUp, type Attention, type NextUp } from '@/lib/attention';
-import { macJob, macWork, noteMacWork, onMacHeard, onMacNews, tellMac } from '@/lib/mac';
+import { arrived as arrivedMail, fired as watchFired, forgetWatches } from '@/lib/watches';
+import { macJob, macWork, noteMacWork, onMacHeard, onMacNews, sendLife, tellMac } from '@/lib/mac';
+import { loadLedger } from '@/lib/ledger';
 import { advance as advanceReading, currentPart, isLastPart, pause as pauseReading, startReading, stopReading } from '@/lib/reading';
 import { noteAnswered } from '@/lib/interrupt';
 import { learnWeek, noteTurn } from '@/lib/rhythms';
@@ -721,6 +723,8 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
       // Including what it has learned about which offers are welcome. That is
       // a record of someone's refusals, and starting again means it goes too.
       forgetOffers(account),
+      // Who they are waiting to hear from is about their life too.
+      forgetWatches(account),
     ]);
     if (!mounted.current) return;
     setActivity(entries);
@@ -1252,6 +1256,9 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     void afterTurn(account, text, reply.text).then(async () => {
       const fresh = await life.loadLife(account);
       if (mounted.current) setLifeMemory(fresh);
+      // Whatever this turn changed — a fact remembered, a promise closed —
+      // reaches the Mac now. sendLife sends nothing when nothing changed.
+      sendLife(await loadLedger(account).catch(() => ''));
     });
 
     const entries = await transcript.record(account, {
@@ -1602,10 +1609,35 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     if (!mounted.current) return;
     const resting = stateNow.current === 'idle' || stateNow.current === 'asleep';
     if (!resting || running.current || isSpeaking() || awaitingYes.current) return;
-    // One switch, and it is theirs. The rationing is interrupt.ts's job.
-    if (live.current.persona.speaksUp === false) return;
-
     const account = live.current.uid;
+
+    // A sitting that has ended is read into the long memory now, not a dozen
+    // turns from now (life.sittingOver), and the ledger goes to the Mac.
+    if (account && account !== 'anon' && !urgentOnly) {
+      void life
+        .loadLife(account)
+        .then(async (now) => {
+          if (!life.sittingOver(now)) return;
+          await consolidateNow(account);
+          const fresh = await life.loadLife(account);
+          if (mounted.current) setLifeMemory(fresh);
+          sendLife(await loadLedger(account));
+        })
+        .catch(() => undefined);
+    }
+
+    /*
+      An email they asked to be told about comes first, and ahead of the
+      switch below: "let me know when Deloitte replies" is them asking, not
+      Grove deciding to speak, so neither the speaks-up switch nor the budget
+      has a say in it. It goes into the conversation as well, so "reply to
+      it" or "what else did they say" has something to point at.
+    */
+    const mail = await arrivedMail(account).catch(() => null);
+
+    // One switch, and it is theirs. The rationing is interrupt.ts's job.
+    if (!mail && live.current.persona.speaksUp === false) return;
+
     // Opening the app is not an invitation to be told things.
     //
     // The first check runs the moment Grove comes forward, and anything soft
@@ -1614,7 +1646,7 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     // own assistant. A leave-by is different — that is the one thing worth
     // interrupting a launch for, and waiting ninety seconds to say it defeats
     // the whole point of saying it.
-    const moment = await whatMatters(attention.current, account, !urgentOnly);
+    const moment = mail ? { id: mail.id, say: mail.say } : await whatMatters(attention.current, account, !urgentOnly);
     // It records what it offered before it is spoken, so the state is
     // re-checked here rather than after: a press that landed during the
     // calendar read means this turn is over.
@@ -1639,6 +1671,18 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     // code rather than only in a comment. `utter` reads the turn number back.
     hushAfter.current = turnSeq.current;
     utter(say);
+    // A watched email goes into the conversation too, so "reply to it" or
+    // "what else did they say" has something to point at.
+    if (mail) {
+      void watchFired(account, mail.watch).catch(() => undefined);
+      history.current = [
+        ...history.current,
+        newTurn(
+          'assistant',
+          `${say}\n[The email: from ${mail.message.from}, subject "${mail.message.subject}". ${mail.message.body.slice(0, 1500)}]`
+        ),
+      ].slice(-24);
+    }
 
     if (account && account !== 'anon') {
       const entries = await transcript.record(account, { said: '', replied: say });

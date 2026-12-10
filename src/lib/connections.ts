@@ -87,6 +87,8 @@ export const CONNECTIONS: Connection[] = [
       'mail.send',
       'link.send',
       'mail.search',
+      'mail.watch',
+      'mail.unwatch',
       'mail.reply',
       'mail.summarise',
       'mail.important',

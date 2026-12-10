@@ -1981,9 +1981,13 @@ being true the moment somebody pins an idle card for another reason, and the
 failure would be a microphone opening with no explanation. `npm run verify`
 counts the marks: exactly one card may ever carry it.
 
-**Never over sound.** A job playing a film would otherwise have it transcribed
-by the microphone Grove opened over it and sent back into the same job as a
-change of plan. Reading aloud is the same problem in Grove's own voice.
+**Not over Grove's own voice, and that is the only sound that stops it.** It
+used to refuse over any sound, and a ⌘K pressed over a song then did nothing
+with a listening panel on screen — three presses four seconds apart in the
+log. Their voice is inches from the microphone and a film is across the room,
+and the words appear in the panel as they are heard, so a mishearing is seen
+and stopped. Grove reading aloud is different: a second voice saying words,
+which the recogniser cannot tell from theirs.
 
 **The button is a one-off, not the switch.** While the microphone opened on
 every card, the only reason to press it was to stop it, so the button and the
@@ -2843,6 +2847,61 @@ before trying a third.
 The Python voice projects (OpenVoice, voicebox, OmniVoice) need a GPU or a
 server, and none can run inside an iPhone app.
 
+## An earlier sentence finishes a request; it never repeats one
+
+The action guard accepts a quote from the two sentences before, so "at 5" can
+finish "add gym tomorrow". Allowed unconditionally, that let any later sentence
+replay the last job: *"no, it looks like it's done, thank you"* restarted a form
+already being filled in, and *"yeah let's do it"*, said to an offer about email,
+ran the job before it and then the email. The model quotes the earlier
+sentence, and an earlier sentence always matches its own words.
+
+So `brain.ts` counts an earlier sentence only when Grove's last line was a
+question, when no call this turn is anchored in what was just said, and when
+the same action (`alreadyHandedOff`, ability plus argument words, ten minutes)
+has not already been handed off.
+
+## Waiting for an email
+
+`src/lib/watches.ts`. "Let me know when Deloitte replies" had nowhere to go:
+every mail ability reads the inbox as it is now. `mail.watch` keeps the
+request, and the ninety-second check that says "you need to leave" looks for
+it at most every two minutes, for three days. Only mail newer than the watch
+counts, it is said whatever the speaks-up switch or the budget say (they asked),
+it goes into the history so "reply to it" works, and a watch is removed only
+once its line has been said.
+
+**A spoken address is written back** (`address.ts`): "ttaman at deloitte dot
+ca" reached Gmail as four words, twice. Inbox searches, Gmail searches opened on
+the Mac, recipients and watches all go through `writtenAddresses`.
+
+## The Mac works in a window of its own
+
+A browser job used to open its tab in **their** Chrome window, active, so the
+page they were reading was swapped out in front of them, switching tabs hid
+Grove's work, and closing a stray-looking tab killed the job (one YouTube job
+lost its tab four times in thirty seconds). Now `newTab` uses a window of
+Grove's own, made behind theirs and kept; its tab is active there, so video is
+not deferred and timers are not throttled. They can use every tab of their own
+while it works.
+
+- `ready()` never `activate`s Chrome. It ran at the start of every job.
+- A finished job comes to the front only when looking was the point
+  (`wantsEyes`: play, watch, open, show…), and only in a gap in their typing.
+  A filled form or a ChatGPT answer stays in Grove's window.
+- `borrow` puts their own Chrome window back on top, not just Chrome.
+- A closed tab stops every wait at the first "Can't get tab id"
+  (`tabGone`) instead of polling it twenty times a second.
+- **AppleScript runs off the main thread** (`Script.swift`), one at a time on
+  its own queue. On main, a Chrome call held the notch, ⌘K and the mic button
+  for up to twelve seconds while a page navigated — most of "it's lagging",
+  and why the ⌘K watcher was being paused by macOS. A script refused with
+  -1743 is run again on main, the only place the permission question can be
+  shown. Polls do not retry (`retry: false`): retrying a two-second poll made
+  it five.
+- The mover is told the date. It wrote 12/14/2026 into a form's date on the
+  ninth.
+
 ## A conversation is a sitting
 
 History was only cleared on sign-out, and Grove lives in the background for
@@ -2856,3 +2915,39 @@ Moving on from a pending Mac confirmation sets that job aside on the phone too.
 The context kept saying the Mac was "waiting on their yes", so "switch to study
 mode" was read against the whiteboard. Only a job still waiting on them shows
 its task id to the model.
+
+## The ledger: one memory, on every device
+
+`src/lib/ledger.ts`. Grove's memory lived in five stores on the phone and
+reached the Mac as one paragraph of prose (`about`), which is right for a
+decision and useless for anything that has to point at a source. "What did I
+promise Priya" needs the promise, when, and whether it is still open.
+
+So the same memory is also sent as records: people and projects with their
+facts, dated episodes with open promises, facts, goals, frictions, watches and
+written docs, each with its id and date. It goes to the Mac (`life` on the
+link) and is sealed there in the vault as `life`, which is what makes "say it
+near the glasses, and it is on your Mac" true. Sent after every turn and when
+a sitting ends, only when it has changed, and again on reconnect.
+
+**Not a transcript.** The unread buffer (`pending`) never crosses, and neither
+does a fact somebody corrected. `npm run verify` asserts both. An open
+promise crosses however old it is; when the snapshot has to shrink to fit a
+broadcast, old notes go first and open promises never.
+
+**A sitting is read when it ends**, not after a dozen turns
+(`life.sittingOver`, checked from the attention loop). Three sentences
+walking into an office used to sit unread until enough other turns piled up
+behind them, sometimes a day later.
+
+**Noctus reads it from the Mac, and keeps none of it.** Noctus in a browser,
+signed in to the same account, joins the link as `web` and sends `lifeget`;
+the Mac answers with the sealed ledger. The web branch in `Link.swift` can
+never start a job or mark the phone connected, and verify checks that.
+NOCTUS-V2 `Backend/engine/life.js` + `routes/life.js` + `v2/pages/Life.jsx`
+turn it into Today: a briefing (needs attention, what changed, what matters),
+follow-through (every promise owed, with due dates read from its own words,
+the last time it came up, and any draft Grove already wrote) and answers
+about their own life that cite the records they came from. Every list there is
+computed without a model; the model only writes the lines on top and the
+answers, and a citation to a record that does not exist is dropped.

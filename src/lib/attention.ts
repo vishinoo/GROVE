@@ -34,6 +34,8 @@ import * as google from './google';
 import { localTime } from './when';
 import { outOf, spent as chargeBudget, worthSaying, type Candidate } from './interrupt';
 import { clockOf, missingToday, rhythms } from './rhythms';
+import { dueFrom } from './due';
+import { loadLife, openCommitments } from './life';
 
 export type Moment = {
   /** Stable for the thing itself, so it is said once and not once a minute. */
@@ -229,9 +231,19 @@ async function candidates(
     });
   }
 
+  // 3. Owed. A promise whose own words named a day, and the day has come.
+  //    "Send Maya the deck by Wednesday" is a thing with someone waiting at
+  //    the other end of it, and it has a clock — which is why it sits above
+  //    the `freely` line with the leave-bys rather than among the standing
+  //    observations. Once a day, in the working part of it, and only for a
+  //    promise due today or at most three days late: past that it is a
+  //    follow-through question for the Today page, not a nudge.
+  const promised = await duePromise(uid, now).catch(() => null);
+  if (promised && unsaid(promised.id)) out.push(promised);
+
   if (!freely) return out;
 
-  // 3. Missing. The one thing on this list the calendar cannot tell you,
+  // 4. Missing. The one thing on this list the calendar cannot tell you,
   //    because it is about what is *not* in it: a weekly fixture whose hour is
   //    coming round with nothing in the diary. Basketball at seven for four
   //    Wednesdays running, and an empty Wednesday evening, is either a
@@ -254,7 +266,7 @@ async function candidates(
     });
   }
 
-  // 4. Late. Something they chose to be reminded of, whose time has passed —
+  // 5. Late. Something they chose to be reminded of, whose time has passed —
   //    raised an hour after the fact rather than the moment it slips, so a
   //    reminder set for nine is not a nine o'clock alarm.
   const reminders = (await openReminders(10).catch(() => null)) ?? [];
@@ -272,6 +284,42 @@ async function candidates(
   }
 
   return out;
+}
+
+/** The promise most worth a word today, as a candidate, or null. */
+export async function duePromise(uid: string, now = new Date()): Promise<Candidate | null> {
+  const hour = now.getHours();
+  if (hour < 9 || hour >= 20) return null;
+  const life = await loadLife(uid);
+  const owed = openCommitments(life)
+    .map((ep) => ({ ep, due: dueFrom(`${ep.title} ${ep.summary}`, ep.at) }))
+    .filter((x): x is { ep: (typeof x)['ep']; due: Date } => !!x.due)
+    .map((x) => ({ ...x, late: Math.floor((endOfDay(now).getTime() - x.due.getTime()) / 86_400_000) }))
+    // 0 is due today; 1–3 is late by that many days.
+    .filter((x) => x.late >= 0 && x.late <= 3)
+    .sort((a, b) => b.late - a.late);
+  const pick = owed[0];
+  if (!pick) return null;
+  // Titles arrive as "Send Maya the deck" or "Promised to send Maya the
+  // deck"; either way the line is said back in their voice.
+  const what = pick.ep.title
+    .replace(/^(?:i\s+)?(?:promised|agreed|committed|said (?:i|they)(?:'d| would))\s+(?:to\s+)?/i, '')
+    .replace(/^\w/, (c) => c.toLowerCase())
+    .replace(/[.!]+$/, '');
+  const when = pick.late === 0 ? "That's today." : pick.late === 1 ? 'That was yesterday.' : `That was ${pick.late} days ago.`;
+  return {
+    id: `owed:${pick.ep.id}:${now.toDateString()}`,
+    say: `You said you'd ${what}. ${when}`,
+    costOfMissing: pick.late === 0 ? 3 : 4,
+    confidence: 0.8,
+    perishable: 'today',
+  };
+}
+
+function endOfDay(d: Date): Date {
+  const x = new Date(d);
+  x.setHours(23, 59, 0, 0);
+  return x;
 }
 
 /**

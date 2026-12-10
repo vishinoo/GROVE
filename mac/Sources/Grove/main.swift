@@ -746,6 +746,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       Screen.note(text, title: job.args["title"] ?? "") { ok, said in reply(ok, said, [:]) }
       return
     }
+    /*
+      Something new to hear replaces whatever a job was putting on.
+
+      A song not in the library goes to a browser job on YouTube, and that
+      job runs on after the phone has its answer. A second "play" then
+      started Music as well, and two things played at once while Grove
+      announced the first. A new song is a change of mind about the last one,
+      so a running job stops first — the same rule as one task replacing
+      another.
+    */
+    if ["music.play", "music.shuffle"].contains(job.kind), agent.running {
+      Log.say("agent: a new song replaces the running job")
+      agent.stop()
+    }
     let title = Jobs.title(for: job)
     if job.fromPhone { Recent.said(title, did: job.kind, from: true) }
     if job.fromPhone { notch.show("job", ["title": title, "from": "From your iPhone", "steps": Jobs.steps(for: job), "at": 0], pin: true) }

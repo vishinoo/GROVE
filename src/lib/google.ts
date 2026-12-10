@@ -14,6 +14,7 @@
  * connect Google — rather than reporting a failure the person cannot act on.
  */
 
+import { writtenAddresses } from './address';
 import { timeoutSignal } from './abort';
 import { failureKind } from './failure';
 import { googleToken, missingScopes } from './googleAuth';
@@ -301,10 +302,10 @@ export async function searchMail(
     // Quoted, because Gmail splits on spaces: from:Ali Express is read as
     // from:Ali AND the word Express, which matches almost nothing. Any sender
     // with two words in their name searched for the wrong thing entirely.
-    const who = opts.from.replace(/[^\w@.\- ]/g, '').trim();
+    const who = writtenAddresses(opts.from).replace(/[^\w@.\- ]/g, '').trim();
     if (who) terms.push(who.includes(' ') ? `from:"${who}"` : `from:${who}`);
   }
-  if (opts.about) terms.push(opts.about.replace(/[^\w@.\-' ]/g, ''));
+  if (opts.about) terms.push(writtenAddresses(opts.about).replace(/[^\w@.\-' ]/g, ''));
   // Categories, because "any unread" and "anything important" are how people
   // narrow an inbox out loud, and Gmail already understands both. Without this
   // every question got the same answer — the newest message and a count.
