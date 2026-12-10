@@ -2951,3 +2951,16 @@ the last time it came up, and any draft Grove already wrote) and answers
 about their own life that cite the records they came from. Every list there is
 computed without a model; the model only writes the lines on top and the
 answers, and a citation to a record that does not exist is dropped.
+
+## The Mac's secrets are files, because its builds are self-signed
+
+`mac/Sources/Grove/Secrets.swift`. A self-signed build has no team, so macOS
+pins every Keychain grant to the exact binary, and every rebuild asked again —
+once per item per read, and the vault key was read on every save and load, so
+one launch asked dozens of times however often "Always Allow" was pressed. The
+vault key and the session are now files in Application Support/Grove/.secrets
+(0700/0600, excluded from backups), migrated out of the Keychain once, and the
+vault key is read once per launch. What that gives up is protection from other
+programs running as the same user; move back to the Keychain when the app is
+signed with a Developer ID. `npm run verify` fails if anything else starts
+reading the Keychain.

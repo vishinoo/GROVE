@@ -22,16 +22,17 @@ enum Vault {
     return dir.appendingPathComponent("\(name).sealed")
   }
 
+  /** Read once per launch: it was read on every save and load, and each read could ask (Secrets.swift). */
+  private static var cached: SymmetricKey?
   private static func key() -> SymmetricKey? {
-    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account,
-                                kSecReturnData as String: true]
-    var out: CFTypeRef?
-    if SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data { return SymmetricKey(data: data) }
+    if let k = cached { return k }
+    let data = Secrets.read("vault.key")
+      ?? Secrets.migrate("vault.key", query: [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account])
+    if let data, data.count == 32 { cached = SymmetricKey(data: data); return cached }
     let fresh = SymmetricKey(size: .bits256)
-    let data = fresh.withUnsafeBytes { Data($0) }
-    let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account,
-                              kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-    return SecItemAdd(add as CFDictionary, nil) == errSecSuccess ? fresh : nil
+    Secrets.write("vault.key", fresh.withUnsafeBytes { Data($0) })
+    cached = fresh
+    return fresh
   }
 
   static func save(_ text: String, as name: String = "memory") {

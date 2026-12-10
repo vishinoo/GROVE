@@ -6110,6 +6110,18 @@ section('A promise with a day in its words is raised on that day');
   if (engine) check(/by\|on\|before\|this\|next\|due/.test(engine), 'Noctus reads a due date the same way the phone does');
 }
 
+section('The Mac asks for its secrets once, not on every rebuild');
+{
+  const dir = path.join(ROOT, 'mac/Sources/Grove');
+  const offenders = fs.readdirSync(dir).filter((f) => f.endsWith('.swift') && f !== 'Secrets.swift')
+    .filter((f) => /SecItemCopyMatching|SecItemAdd\(/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+  check(offenders.length === 0, `nothing reads the Keychain except the one-time move out of it${offenders.length ? ` (${offenders.join(', ')})` : ''}`);
+  const vault = fs.readFileSync(path.join(dir, 'Vault.swift'), 'utf8');
+  check(/if let k = cached \{ return k \}/.test(vault), 'the vault key is read once per launch, not on every save and load');
+  const sec = fs.readFileSync(path.join(dir, 'Secrets.swift'), 'utf8');
+  check(/isExcludedFromBackup = true/.test(sec) && /0o600/.test(sec) && /0o700/.test(sec), 'the secrets stay off backups and readable only by this user');
+}
+
 /* ------------------------------------------------------------- verdict */
 
 /*

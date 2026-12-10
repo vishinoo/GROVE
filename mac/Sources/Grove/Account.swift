@@ -210,28 +210,24 @@ private extension Data {
   }
 }
 
-/** One generic-password item holding the session. */
+/** The session, kept with the Mac's other secret (Secrets.swift); the name is from when it was in the Keychain. */
 enum Keychain {
   private static let service = "org.noctusai.grove.mac.session"
 
   static func read() -> Session? {
-    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecReturnData as String: true]
-    var out: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+    let data = Secrets.read("session")
+      ?? Secrets.migrate("session", query: [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service])
+    guard let data else { return nil }
     return try? JSONDecoder().decode(Session.self, from: data)
   }
 
   static func write(_ s: Session) {
     guard let data = try? JSONEncoder().encode(s) else { return }
-    delete()
-    let item: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecValueData as String: data,
-      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-    ]
-    SecItemAdd(item as CFDictionary, nil)
+    Secrets.write("session", data)
   }
 
   static func delete() {
+    Secrets.delete("session")
     SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
   }
 }
