@@ -154,7 +154,8 @@ final class Link {
           "access_token": token,
         ],
       ])
-      Log.say("link: joining \(self.topic)")
+      // Never the topic itself: its name is the secret that lets anyone join.
+      Log.say("link: joining the account's channel")
     }
     socketHeard = Date()
     /*
